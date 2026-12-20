@@ -64,6 +64,25 @@ gboolean             puls_smartctl_exit_status_is_fatal  (gint                  
 gchar               *puls_smartctl_format_exit_status    (gint                     exit_status);
 gint                 puls_smart_parser_extract_exit_status (const gchar           *json_str);
 
+typedef enum {
+    PULS_POH_UNIT_HOURS = 0,
+    PULS_POH_UNIT_HALF_HOURS,
+    PULS_POH_UNIT_MINUTES,
+    PULS_POH_UNIT_SECONDS,
+    PULS_POH_UNIT_HUNDRED_HOURS,
+} PulsPohUnit;
+
+PulsPohUnit          puls_smart_detect_poh_unit          (const gchar             *attr_name,
+                                                          const gchar             *raw_string,
+                                                          const gchar             *model_hint);
+guint64              puls_smart_normalize_power_on_hours (guint64                  raw_value,
+                                                          const gchar             *attr_name,
+                                                          const gchar             *raw_string,
+                                                          const gchar             *model_hint,
+                                                          PulsPohUnit              explicit_unit);
+guint64              puls_smart_normalize_power_cycles   (guint64                  raw_value,
+                                                          const gchar             *raw_string);
+
 const gchar         *puls_smart_device_type_to_flag      (PulsSmartDeviceType      dev_type);
 PulsSmartDeviceType  puls_smart_device_type_from_usb_ids (const gchar             *vid,
                                                           const gchar             *pid,

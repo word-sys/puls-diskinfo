@@ -1006,6 +1006,64 @@ test_parser_scsi_sas_identification (void)
     g_assert_cmpstr (puls_smart_data_get_model_name (bad), ==, "DELL ENT_SAS");
 }
 
+static void
+test_parser_power_on_normalization (void)
+{
+    /* 1. Direct unit conversions */
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (12500, "Power_On_Hours", NULL, NULL, PULS_POH_UNIT_HOURS), ==, 12500);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (60000, "Power_On_Minutes", NULL, NULL, PULS_POH_UNIT_HOURS), ==, 1000);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (60000, NULL, NULL, NULL, PULS_POH_UNIT_MINUTES), ==, 1000);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (2400, "Power_On_Half_Hours", NULL, NULL, PULS_POH_UNIT_HOURS), ==, 1200);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (2400, NULL, NULL, NULL, PULS_POH_UNIT_HALF_HOURS), ==, 1200);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (36000, "Power_On_Seconds", NULL, NULL, PULS_POH_UNIT_HOURS), ==, 10);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (42, NULL, NULL, NULL, PULS_POH_UNIT_HUNDRED_HOURS), ==, 4200);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (42, "Power_On_Hours", "42x100h", NULL, PULS_POH_UNIT_HOURS), ==, 4200);
+    g_assert_cmpuint (puls_smart_normalize_power_on_hours (G_MAXUINT64, NULL, NULL, NULL, PULS_POH_UNIT_HUNDRED_HOURS), ==, G_MAXUINT64);
+
+    /* 2. Vendor-specific formatted strings & packed high-order bits */
+    g_assert_cmpuint (
+        puls_smart_normalize_power_on_hours (999999999999ULL, "Power_On_Hours", "1234h+45m+12.345s", NULL, PULS_POH_UNIT_HOURS),
+        ==, 1234);
+    g_assert_cmpuint (
+        puls_smart_normalize_power_on_hours ((500ULL << 32) | 4321ULL, "Power_On_Hours_and_Msec", NULL, NULL, PULS_POH_UNIT_HOURS),
+        ==, 4321);
+    g_assert_cmpuint (
+        puls_smart_normalize_power_on_hours (300000, "Power_On_Hours", NULL, "Maxtor 6Y080L0", PULS_POH_UNIT_HOURS),
+        ==, 5000);
+    g_assert_cmpuint (puls_smart_normalize_power_cycles ((3ULL << 32) | 999ULL, "755 (0 0)"), ==, 755);
+    g_assert_cmpuint (puls_smart_normalize_power_cycles (412, "412"), ==, 412);
+
+    /* 3. power_on_time non-hour units */
+    GError *err = NULL;
+    g_autoptr(PulsSmartData) pot_min = puls_smart_parser_parse_json (
+        "{\"model_name\":\"MIN_DRIVE\",\"power_on_time\":{\"minutes\":18000}}", &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (puls_smart_data_get_power_on_hours (pot_min), ==, 300);
+
+    g_autoptr(PulsSmartData) pot_half = puls_smart_parser_parse_json (
+        "{\"model_name\":\"HALF_DRIVE\",\"power_on_time\":{\"half_hours\":1000}}", &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (puls_smart_data_get_power_on_hours (pot_half), ==, 500);
+
+    /* 4. End-to-end ATA attribute ID 9 & ID 12 fallback normalization */
+    const gchar *vendor_ata_json =
+        "{"
+        "  \"model_name\": \"VendorMinutesSSD\","
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"ata_smart_attributes\": {"
+        "    \"table\": ["
+        "      { \"id\": 9, \"name\": \"Power_On_Minutes\", \"value\": 95, \"worst\": 95, \"thresh\": 0, \"raw\": { \"value\": 90000, \"string\": \"90000\" } },"
+        "      { \"id\": 12, \"name\": \"Power_Cycle_Count\", \"value\": 99, \"worst\": 99, \"thresh\": 0, \"raw\": { \"value\": 12884902643, \"string\": \"755 (0 0)\" } }"
+        "    ]"
+        "  }"
+        "}";
+    g_autoptr(PulsSmartData) ata = puls_smart_parser_parse_json (vendor_ata_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (ata);
+    g_assert_cmpuint (puls_smart_data_get_power_on_hours (ata), ==, 1500);
+    g_assert_cmpuint (puls_smart_data_get_power_cycle_count (ata), ==, 755);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1024,6 +1082,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/ata-identification", test_parser_ata_identification);
     g_test_add_func ("/parser/nvme-identification", test_parser_nvme_identification);
     g_test_add_func ("/parser/scsi-sas-identification", test_parser_scsi_sas_identification);
+    g_test_add_func ("/parser/power-on-normalization", test_parser_power_on_normalization);
 
     return g_test_run ();
 }

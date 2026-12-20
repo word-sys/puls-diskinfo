@@ -762,6 +762,191 @@ parse_ata_attributes (JsonObject    *root,
         puls_smart_data_set_health (data, PULS_HEALTH_CAUTION);
 }
 
+static gboolean
+parse_leading_u64 (const gchar *str, guint64 *out_val)
+{
+    if (str == NULL)
+        return FALSE;
+
+    while (*str == ' ' || *str == '\t')
+        str++;
+    if (!g_ascii_isdigit (*str))
+        return FALSE;
+
+    gchar *endptr = NULL;
+    errno = 0;
+    guint64 val = g_ascii_strtoull (str, &endptr, 10);
+    if (errno != 0 || endptr == str)
+        return FALSE;
+
+    if (out_val)
+        *out_val = val;
+    return TRUE;
+}
+
+/**
+ * puls_smart_detect_poh_unit:
+ * @attr_name: (nullable): ATA attribute name (e.g. `"Power_On_Minutes"`).
+ * @raw_string: (nullable): Formatted `raw.string` from `smartctl`.
+ * @model_hint: (nullable): Drive model string for vendor heuristics.
+ *
+ * Detects the unit encoding used by a vendor power-on counter.
+ *
+ * Returns: Detected #PulsPohUnit (defaults to %PULS_POH_UNIT_HOURS).
+ */
+PulsPohUnit
+puls_smart_detect_poh_unit (const gchar *attr_name,
+                            const gchar *raw_string,
+                            const gchar *model_hint)
+{
+    if (raw_string != NULL && *raw_string != '\0') {
+        g_autofree gchar *lower_raw = g_ascii_strdown (raw_string, -1);
+        /* Explicit hours+minutes format such as "1234h+30m+12.345s" */
+        if (strstr (lower_raw, "h+") != NULL)
+            return PULS_POH_UNIT_HOURS;
+        if (strstr (lower_raw, "x100h") != NULL || strstr (lower_raw, "100-hour") != NULL ||
+            strstr (lower_raw, "100 hour") != NULL) {
+            return PULS_POH_UNIT_HUNDRED_HOURS;
+        }
+        if (strstr (lower_raw, "half-hour") != NULL || strstr (lower_raw, "half_hour") != NULL ||
+            strstr (lower_raw, "half hour") != NULL || strstr (lower_raw, "x30m") != NULL) {
+            return PULS_POH_UNIT_HALF_HOURS;
+        }
+        if (strstr (lower_raw, " min") != NULL || strstr (lower_raw, "minutes") != NULL)
+            return PULS_POH_UNIT_MINUTES;
+        if (strstr (lower_raw, " sec") != NULL || strstr (lower_raw, "seconds") != NULL)
+            return PULS_POH_UNIT_SECONDS;
+    }
+
+    if (attr_name != NULL && *attr_name != '\0') {
+        g_autofree gchar *lower_name = g_ascii_strdown (attr_name, -1);
+        if (strstr (lower_name, "100hour") != NULL || strstr (lower_name, "100_hour") != NULL ||
+            strstr (lower_name, "100-hour") != NULL) {
+            return PULS_POH_UNIT_HUNDRED_HOURS;
+        }
+        if (strstr (lower_name, "half_hour") != NULL || strstr (lower_name, "half-hour") != NULL ||
+            strstr (lower_name, "halfhour") != NULL) {
+            return PULS_POH_UNIT_HALF_HOURS;
+        }
+        if (strstr (lower_name, "minute") != NULL)
+            return PULS_POH_UNIT_MINUTES;
+        if (strstr (lower_name, "second") != NULL)
+            return PULS_POH_UNIT_SECONDS;
+    }
+
+    if (model_hint != NULL && *model_hint != '\0') {
+        g_autofree gchar *lower_model = g_ascii_strdown (model_hint, -1);
+        if (strstr (lower_model, "maxtor") != NULL)
+            return PULS_POH_UNIT_MINUTES;
+    }
+
+    return PULS_POH_UNIT_HOURS;
+}
+
+/**
+ * puls_smart_normalize_power_on_hours:
+ * @raw_value: Raw numeric counter value.
+ * @attr_name: (nullable): ATA attribute name hint.
+ * @raw_string: (nullable): Formatted `smartctl` `raw.string`.
+ * @model_hint: (nullable): Drive model hint for vendor quirks.
+ * @explicit_unit: Explicit #PulsPohUnit, or %PULS_POH_UNIT_HOURS to auto-detect.
+ *
+ * Normalizes vendor-specific power-on counters (hours, half-hours, minutes,
+ * seconds, 100-hour units, packed `"<H>h+<M>m"` strings, and `Hours_and_Msec`
+ * 32-bit packing) into standard operating hours.
+ *
+ * Returns: Normalized power-on hours.
+ */
+guint64
+puls_smart_normalize_power_on_hours (guint64      raw_value,
+                                     const gchar *attr_name,
+                                     const gchar *raw_string,
+                                     const gchar *model_hint,
+                                     PulsPohUnit  explicit_unit)
+{
+    /* Formatted "<H>h+<M>m..." directly yields exact hours regardless of raw packing */
+    if (raw_string != NULL && *raw_string != '\0') {
+        const gchar *p = raw_string;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (g_ascii_isdigit (*p)) {
+            gchar *endptr = NULL;
+            errno = 0;
+            guint64 parsed = g_ascii_strtoull (p, &endptr, 10);
+            if (errno == 0 && endptr != p && (*endptr == 'h' || *endptr == 'H') &&
+                (endptr[1] == '+' || endptr[1] == '\0' || endptr[1] == ' ')) {
+                return parsed;
+            }
+        }
+    }
+
+    /* Power_On_Hours_and_Msec packs milliseconds in upper 32 bits, hours in low 32 bits */
+    if (attr_name != NULL) {
+        g_autofree gchar *lower_name = g_ascii_strdown (attr_name, -1);
+        if (strstr (lower_name, "msec") != NULL)
+            return raw_value & 0xFFFFFFFFULL;
+    }
+
+    PulsPohUnit unit = explicit_unit;
+    if (unit == PULS_POH_UNIT_HOURS)
+        unit = puls_smart_detect_poh_unit (attr_name, raw_string, model_hint);
+
+    guint64 value = raw_value;
+    if (raw_string != NULL && unit != PULS_POH_UNIT_HOURS) {
+        guint64 str_num = 0;
+        if (parse_leading_u64 (raw_string, &str_num) &&
+            (raw_value == 0 || raw_value > 0xFFFFFFFFULL)) {
+            value = str_num;
+        }
+    }
+
+    switch (unit) {
+    case PULS_POH_UNIT_HALF_HOURS:
+        return value / 2ULL;
+    case PULS_POH_UNIT_MINUTES:
+        return value / 60ULL;
+    case PULS_POH_UNIT_SECONDS:
+        return value / 3600ULL;
+    case PULS_POH_UNIT_HUNDRED_HOURS:
+        return (value <= G_MAXUINT64 / 100ULL) ? (value * 100ULL) : G_MAXUINT64;
+    case PULS_POH_UNIT_HOURS:
+    default:
+        /* Guard Maxtor-style packed high bits on plain Power_On_Hours (> 100 years) */
+        if (value > 876000ULL) {
+            guint64 low32 = value & 0xFFFFFFFFULL;
+            if (low32 > 0 && low32 <= 876000ULL)
+                return low32;
+        }
+        return value;
+    }
+}
+
+/**
+ * puls_smart_normalize_power_cycles:
+ * @raw_value: Raw numeric power cycle counter.
+ * @raw_string: (nullable): Formatted `smartctl` `raw.string`.
+ *
+ * Normalizes vendor power-cycle counters, preferring the leading decimal value
+ * from @raw_string when @raw_value contains packed high-order vendor bytes.
+ *
+ * Returns: Normalized power cycle count.
+ */
+guint64
+puls_smart_normalize_power_cycles (guint64      raw_value,
+                                   const gchar *raw_string)
+{
+    guint64 parsed = 0;
+    if (parse_leading_u64 (raw_string, &parsed) &&
+        (raw_value == 0 || raw_value > 0xFFFFFFFFULL)) {
+        return parsed;
+    }
+
+    if (raw_value > 0xFFFFFFFFULL)
+        return raw_value & 0xFFFFFFFFULL;
+
+    return raw_value;
+}
+
 static void
 parse_power_on_stats (JsonObject    *root,
                       PulsSmartData *data)
@@ -769,8 +954,19 @@ parse_power_on_stats (JsonObject    *root,
     JsonObject *pot = json_object_get_object_safe (root, "power_on_time");
     if (pot != NULL) {
         gint64 hours = json_object_get_int_safe (pot, "hours", -1);
-        if (hours >= 0)
+        if (hours >= 0) {
             puls_smart_data_set_power_on_hours (data, (guint64)hours);
+        } else {
+            gint64 mins = json_object_get_int_safe (pot, "minutes", -1);
+            gint64 half_h = json_object_get_int_safe (pot, "half_hours", -1);
+            gint64 secs = json_object_get_int_safe (pot, "seconds", -1);
+            if (mins >= 0)
+                puls_smart_data_set_power_on_hours (data, (guint64)mins / 60ULL);
+            else if (half_h >= 0)
+                puls_smart_data_set_power_on_hours (data, (guint64)half_h / 2ULL);
+            else if (secs >= 0)
+                puls_smart_data_set_power_on_hours (data, (guint64)secs / 3600ULL);
+        }
     }
 
     gint64 pcc = json_object_get_int_safe (root, "power_cycle_count", -1);
@@ -1468,6 +1664,36 @@ parse_smart_root_object (JsonObject  *root,
     parse_self_test_status (root, data);
     parse_scsi_data (root, data);
     parse_smartctl_exit_status (root, data);
+
+    /* Fallback normalization from ATA attributes ID 9 (POH) and ID 12 (Power Cycles) */
+    {
+        GArray *attrs = puls_smart_data_get_ata_attributes (data);
+        const gchar *model = puls_smart_data_get_model_name (data);
+        if (attrs != NULL) {
+            if (puls_smart_data_get_power_on_hours (data) == 0) {
+                for (guint i = 0; i < attrs->len; i++) {
+                    PulsSmartAttribute *attr = &g_array_index (attrs, PulsSmartAttribute, i);
+                    if (attr->id == 9) {
+                        guint64 norm_h = puls_smart_normalize_power_on_hours (
+                            attr->raw_value, attr->name, attr->raw_string, model, PULS_POH_UNIT_HOURS);
+                        puls_smart_data_set_power_on_hours (data, norm_h);
+                        break;
+                    }
+                }
+            }
+            if (puls_smart_data_get_power_cycle_count (data) == 0) {
+                for (guint i = 0; i < attrs->len; i++) {
+                    PulsSmartAttribute *attr = &g_array_index (attrs, PulsSmartAttribute, i);
+                    if (attr->id == 12) {
+                        guint64 norm_c = puls_smart_normalize_power_cycles (
+                            attr->raw_value, attr->raw_string);
+                        puls_smart_data_set_power_cycle_count (data, norm_c);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     PulsPowerState pstate = puls_parse_smartctl_standby_json (raw_json);
     if (pstate != PULS_POWER_STATE_UNKNOWN)
