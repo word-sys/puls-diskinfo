@@ -1122,6 +1122,206 @@ test_parser_total_bytes_normalizer (void)
     g_assert_cmpuint (puls_smart_data_get_total_bytes_written (scsi), ==, 9812300000000ULL);
 }
 
+typedef struct {
+    const gchar      *label;
+    const gchar      *fixture_name;   /* non-NULL to load from fixtures */
+    const gchar      *inline_json;    /* non-NULL for inline corpus entry */
+    gboolean          expect_recover; /* TRUE for truncated/wrapped noise */
+    const gchar      *expect_model;
+    PulsHealthStatus  expect_health;
+    gint              expect_exit;    /* -2 = don't assert */
+    guint64           expect_poh;     /* G_MAXUINT64 = don't assert */
+    guint64           expect_tbw;     /* G_MAXUINT64 = don't assert */
+} CorpusCase;
+
+static void
+test_parser_phase5_corpus_integration (void)
+{
+    static const CorpusCase corpus[] = {
+        /* 1–5: Repository fixtures */
+        { "fixture-nvme-samsung-980",   "nvme-samsung-980.json",   NULL, FALSE, "Samsung SSD 980 PRO 1TB", PULS_HEALTH_GOOD,    0,  4210, 30964000ULL * 512000ULL },
+        { "fixture-sata-crucial-mx500", "sata-crucial-mx500.json", NULL, FALSE, "Crucial_CT500MX500SSD1",  PULS_HEALTH_GOOD,    0, 18450, 88281250000ULL * 512ULL },
+        { "fixture-hdd-ironwolf",       "hdd-seagate-ironwolf.json", NULL, FALSE, "ST8000VN004-2M2101",    PULS_HEALTH_GOOD,    0, 25410, G_MAXUINT64 },
+        { "fixture-caution-drive",      "caution-drive.json",      NULL, FALSE, "Samsung SSD 970 EVO Plus 500GB", PULS_HEALTH_CAUTION, 0, 15000, G_MAXUINT64 },
+        { "fixture-failing-drive",      "failing-drive.json",      NULL, FALSE, "WDC WD10EZEX-00WN4A0",    PULS_HEALTH_BAD,     0, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 6: NVMe 2.0 Gen5 with hex OUI, 2 namespaces, 2M Data Units */
+        { "nvme-2.0-gen5", NULL,
+          "{\"json_format_version\":[1,0],\"smartctl\":{\"exit_status\":0},"
+          "\"device\":{\"name\":\"/dev/nvme1n1\",\"protocol\":\"NVMe\"},"
+          "\"model_name\":\"Crucial T700 2TB\",\"nvme_version\":{\"string\":\"2.0\"},"
+          "\"nvme_pci_vendor\":{\"id\":4932,\"subsystem_id\":4932},\"nvme_ieee_oui_id\":\"00:a0:75\","
+          "\"nvme_number_of_namespaces\":2,\"smart_status\":{\"passed\":true},"
+          "\"nvme_power_states\":[{\"id\":0,\"max_power\":{\"value\":1150,\"scale\":1,\"string\":\"11.50 W\"}}],"
+          "\"nvme_smart_health_information_log\":{\"temperature\":48,\"available_spare\":100,"
+          "\"available_spare_threshold\":10,\"percentage_used\":2,\"data_units_written\":2000000,\"power_on_hours\":120}}",
+          FALSE, "Crucial T700 2TB", PULS_HEALTH_GOOD, 0, 120, 1024000000000ULL },
+
+        /* 7: NVMe critical_warning */
+        { "nvme-critical-warning", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"NVME_CRIT\","
+          "\"smart_status\":{\"passed\":true},"
+          "\"nvme_smart_health_information_log\":{\"critical_warning\":4,\"temperature\":65,"
+          "\"available_spare\":5,\"available_spare_threshold\":10,\"percentage_used\":98}}",
+          FALSE, "NVME_CRIT", PULS_HEALTH_BAD, 0, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 8: NVMe high wear caution */
+        { "nvme-high-wear", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"NVME_WORN\","
+          "\"smart_status\":{\"passed\":true},"
+          "\"nvme_smart_health_information_log\":{\"critical_warning\":0,\"temperature\":42,"
+          "\"available_spare\":90,\"available_spare_threshold\":10,\"percentage_used\":95,\"power_on_hours\":19000}}",
+          FALSE, "NVME_WORN", PULS_HEALTH_CAUTION, 0, 19000, G_MAXUINT64 },
+
+        /* 9: NVMe standby exit 2 */
+        { "nvme-standby-exit2", NULL,
+          "{\"smartctl\":{\"exit_status\":2,\"messages\":[{\"string\":\"Device is in STANDBY mode\"}]},"
+          "\"model_name\":\"STANDBY_DRIVE\",\"power_mode\":\"STANDBY\"}",
+          FALSE, "STANDBY_DRIVE", PULS_HEALTH_UNKNOWN, 2, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 10: SATA SSD full ACS-4 + frozen security + NCQ QD32 */
+        { "sata-acs4-frozen", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"device\":{\"name\":\"/dev/sda\",\"protocol\":\"ATA\"},"
+          "\"model_name\":\"Samsung 870 EVO\",\"ata_version\":{\"string\":\"ACS-4 rev 5\"},"
+          "\"sata_version\":{\"string\":\"SATA 3.2, 6.0 Gb/s\"},\"smart_support\":{\"available\":true,\"enabled\":true},"
+          "\"smart_status\":{\"passed\":true},\"write_cache\":{\"enabled\":true},"
+          "\"sata_ncq\":{\"supported\":true,\"queue_depth\":32},"
+          "\"ata_security\":{\"state\":41,\"string\":\"Supported, NOT ENABLED, frozen\"},"
+          "\"power_on_time\":{\"hours\":500}}",
+          FALSE, "Samsung 870 EVO", PULS_HEALTH_GOOD, 0, 500, G_MAXUINT64 },
+
+        /* 11: SATA locked + SMART disabled */
+        { "sata-locked-disabled", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"LOCKED_SATA\","
+          "\"smart_support\":{\"available\":true,\"enabled\":false},\"smart_status\":{\"passed\":true},"
+          "\"write_cache\":{\"enabled\":false},\"ata_security\":{\"state\":7}}",
+          FALSE, "LOCKED_SATA", PULS_HEALTH_GOOD, 0, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 12: SATA exit code 68 (checksum | self-test error) */
+        { "sata-exit-68", NULL,
+          "{\"smartctl\":{\"exit_status\":68},\"model_name\":\"EXIT68_HDD\","
+          "\"smart_status\":{\"passed\":true},\"power_on_time\":{\"hours\":8800},"
+          "\"ata_smart_error_log\":{\"summary\":{\"count\":4}}}",
+          FALSE, "EXIT68_HDD", PULS_HEALTH_GOOD, 68, 8800, G_MAXUINT64 },
+
+        /* 13: SATA exit code 8 (DISK FAILING) without smart_status */
+        { "sata-exit-8", NULL,
+          "{\"smartctl\":{\"exit_status\":8},\"model_name\":\"EXIT8_FAILING\",\"temperature\":{\"current\":52}}",
+          FALSE, "EXIT8_FAILING", PULS_HEALTH_BAD, 8, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 14: SATA exit code 16 (pre-fail warning) */
+        { "sata-exit-16", NULL,
+          "{\"smartctl\":{\"exit_status\":16},\"model_name\":\"EXIT16_WARN\",\"smart_status\":{\"passed\":true}}",
+          FALSE, "EXIT16_WARN", PULS_HEALTH_CAUTION, 16, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 15: SATA vendor 32MiB write unit */
+        { "sata-32mib-tbw", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"SANDFORCE_SSD\",\"smart_status\":{\"passed\":true},"
+          "\"ata_smart_attributes\":{\"table\":["
+          "{\"id\":241,\"name\":\"Host_Writes_32MiB\",\"value\":100,\"worst\":100,\"thresh\":0,\"raw\":{\"value\":1000}},"
+          "{\"id\":242,\"name\":\"Host_Reads_GiB\",\"value\":100,\"worst\":100,\"thresh\":0,\"raw\":{\"value\":50}}"
+          "]}}",
+          FALSE, "SANDFORCE_SSD", PULS_HEALTH_GOOD, 0, G_MAXUINT64, 1000ULL * 32ULL * 1024ULL * 1024ULL },
+
+        /* 16: SATA Power_On_Minutes */
+        { "sata-poh-minutes", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"MIN_POH_HDD\",\"smart_status\":{\"passed\":true},"
+          "\"ata_smart_attributes\":{\"table\":["
+          "{\"id\":9,\"name\":\"Power_On_Minutes\",\"value\":90,\"worst\":90,\"thresh\":0,\"raw\":{\"value\":120000}}"
+          "]}}",
+          FALSE, "MIN_POH_HDD", PULS_HEALTH_GOOD, 0, 2000, G_MAXUINT64 },
+
+        /* 17: SATA Power_On_Hours formatted "1234h+45m+12.345s" */
+        { "sata-poh-formatted", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"model_name\":\"FMT_POH_HDD\",\"smart_status\":{\"passed\":true},"
+          "\"ata_smart_attributes\":{\"table\":["
+          "{\"id\":9,\"name\":\"Power_On_Hours\",\"value\":95,\"worst\":95,\"thresh\":0,\"raw\":{\"value\":999999999,\"string\":\"1234h+45m+12.345s\"}}"
+          "]}}",
+          FALSE, "FMT_POH_HDD", PULS_HEALTH_GOOD, 0, 1234, G_MAXUINT64 },
+
+        /* 18: SAS enterprise HDD with gigabytes_processed */
+        { "sas-enterprise-hdd", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"device\":{\"name\":\"/dev/sdc\",\"protocol\":\"SCSI\"},"
+          "\"vendor\":\"SEAGATE\",\"product\":\"ST10000NM0096\",\"revision\":\"E003\","
+          "\"scsi_version\":\"SPC-4\",\"scsi_transport_protocol\":{\"name\":\"SAS (SPL-3)\"},"
+          "\"rotation_rate\":7200,\"smart_status\":{\"passed\":true},\"scsi_grown_defect_list\":0,"
+          "\"scsi_error_counter_log\":{\"read\":{\"gigabytes_processed\":\"500.0\"},\"write\":{\"gigabytes_processed\":\"250.5\"}}}",
+          FALSE, "SEAGATE ST10000NM0096", PULS_HEALTH_GOOD, 0, G_MAXUINT64, 250500000000ULL },
+
+        /* 19: SAS enterprise SSD endurance caution */
+        { "sas-enterprise-ssd-worn", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"device\":{\"name\":\"/dev/sdd\",\"protocol\":\"SCSI\"},"
+          "\"vendor\":\"SAMSUNG\",\"product\":\"MZILT3T8HALS\",\"rotation_rate\":0,"
+          "\"smart_status\":{\"passed\":true},\"scsi_percentage_used_endurance_indicator\":93}",
+          FALSE, "SAMSUNG MZILT3T8HALS", PULS_HEALTH_CAUTION, 0, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 20: Degraded SAS HDD with grown defects & uncorrected errors */
+        { "sas-degraded", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"device\":{\"name\":\"/dev/sde\",\"protocol\":\"SAS\"},"
+          "\"vendor\":\"HGST\",\"product\":\"HUH721212AL\",\"smart_status\":{\"passed\":true},"
+          "\"scsi_grown_defect_list\":4,\"scsi_error_counter_log\":{\"read\":{\"total_uncorrected_errors\":2}}}",
+          FALSE, "HGST HUH721212AL", PULS_HEALTH_CAUTION, 0, G_MAXUINT64, G_MAXUINT64 },
+
+        /* 21: USB-NVMe enclosure sntasmedia response */
+        { "usb-nvme-sntasmedia", NULL,
+          "{\"smartctl\":{\"exit_status\":0},\"device\":{\"name\":\"/dev/sdf\",\"type\":\"sntasmedia\",\"protocol\":\"NVMe\"},"
+          "\"model_name\":\"USB_SN770\",\"smart_status\":{\"passed\":true},"
+          "\"nvme_smart_health_information_log\":{\"temperature\":39,\"available_spare\":100,"
+          "\"available_spare_threshold\":10,\"percentage_used\":0,\"data_units_written\":1000000,\"power_on_hours\":320}}",
+          FALSE, "USB_SN770", PULS_HEALTH_GOOD, 0, 320, 512000000000ULL },
+
+        /* 22: Truncated SATA JSON recovered cleanly */
+        { "truncated-sata", NULL,
+          "{\"model_name\":\"TRUNC_CORPUS\",\"smart_status\":{\"passed\":true},"
+          "\"power_on_time\":{\"hours\":444},\"ata_smart_attributes\":{\"table\":[{\"id\":5,\"name\":\"Reall",
+          TRUE, "TRUNC_CORPUS", PULS_HEALTH_GOOD, -2, 444, G_MAXUINT64 },
+
+        /* 23: Warning-wrapped JSON with malformed temperature sub-object */
+        { "noisy-malformed-subobj", NULL,
+          "Warning: USB bridge quirk applied\n"
+          "{\"model_name\":\"NOISY_CORPUS\",\"smart_status\":{\"passed\":true},"
+          "\"temperature\":\"bad\",\"ata_smart_attributes\":{\"table\":[null,"
+          "{\"id\":9,\"name\":\"Power_On_Hours\",\"value\":99,\"worst\":99,\"thresh\":0,\"raw\":{\"value\":777}}]}}\n"
+          "Done.\n",
+          TRUE, "NOISY_CORPUS", PULS_HEALTH_GOOD, -2, 777, G_MAXUINT64 },
+    };
+
+    g_assert_cmpuint (G_N_ELEMENTS (corpus), >=, 20);
+
+    for (gsize i = 0; i < G_N_ELEMENTS (corpus); i++) {
+        const CorpusCase *tc = &corpus[i];
+        g_autofree gchar *loaded = NULL;
+        const gchar *json = tc->inline_json;
+        if (tc->fixture_name != NULL) {
+            loaded = load_fixture (tc->fixture_name);
+            json = loaded;
+        }
+        g_assert_nonnull (json);
+
+        GError *err = NULL;
+        if (!tc->expect_recover) {
+            g_assert_true (puls_smart_parser_validate_schema (json, NULL, &err));
+            g_assert_no_error (err);
+        }
+
+        gboolean recovered = FALSE;
+        g_autoptr(PulsSmartData) data = puls_smart_parser_parse_json_with_recovery (
+            json, &recovered, NULL, &err);
+        g_assert_no_error (err);
+        g_assert_nonnull (data);
+        g_assert_cmpint (recovered, ==, tc->expect_recover);
+        g_assert_cmpstr (puls_smart_data_get_model_name (data), ==, tc->expect_model);
+        g_assert_cmpint (puls_smart_data_get_health (data), ==, tc->expect_health);
+
+        if (tc->expect_exit != -2)
+            g_assert_cmpint (puls_smart_data_get_smartctl_exit_status (data), ==, tc->expect_exit);
+        if (tc->expect_poh != G_MAXUINT64)
+            g_assert_cmpuint (puls_smart_data_get_power_on_hours (data), ==, tc->expect_poh);
+        if (tc->expect_tbw != G_MAXUINT64)
+            g_assert_cmpuint (puls_smart_data_get_total_bytes_written (data), ==, tc->expect_tbw);
+    }
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1142,6 +1342,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/scsi-sas-identification", test_parser_scsi_sas_identification);
     g_test_add_func ("/parser/power-on-normalization", test_parser_power_on_normalization);
     g_test_add_func ("/parser/total-bytes-normalizer", test_parser_total_bytes_normalizer);
+    g_test_add_func ("/parser/phase5-corpus-integration", test_parser_phase5_corpus_integration);
 
     return g_test_run ();
 }
