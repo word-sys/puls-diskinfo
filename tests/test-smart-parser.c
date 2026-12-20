@@ -873,6 +873,139 @@ test_parser_nvme_identification (void)
         3.5, 0.001);
 }
 
+static void
+test_parser_scsi_sas_identification (void)
+{
+    /* 1. Healthy enterprise SAS HDD with vendor/product/revision & synthesized model_name */
+    const gchar *sas_hdd_json =
+        "{"
+        "  \"json_format_version\": [1, 0],"
+        "  \"smartctl\": { \"version\": [7, 3], \"exit_status\": 0 },"
+        "  \"device\": { \"name\": \"/dev/sdc\", \"type\": \"scsi\", \"protocol\": \"SCSI\" },"
+        "  \"vendor\": \"SEAGATE \","
+        "  \"product\": \"ST8000NM0075 \","
+        "  \"revision\": \"E004\","
+        "  \"serial_number\": \"ZA123456\","
+        "  \"scsi_version\": \"SPC-4\","
+        "  \"scsi_transport_protocol\": { \"name\": \"SAS (SPL-3)\", \"id\": 6 },"
+        "  \"user_capacity\": { \"bytes\": 8001563222016 },"
+        "  \"logical_block_size\": 512,"
+        "  \"rotation_rate\": 7200,"
+        "  \"smart_support\": { \"available\": true, \"enabled\": true },"
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"temperature\": { \"current\": 36 },"
+        "  \"scsi_start_stop_cycle_counter\": { \"accumulated_start_stop_cycles\": 48 },"
+        "  \"scsi_grown_defect_list\": 0,"
+        "  \"scsi_error_counter_log\": {"
+        "    \"read\": { \"total_uncorrected_errors\": 0 },"
+        "    \"write\": { \"total_uncorrected_errors\": 0 },"
+        "    \"verify\": { \"total_uncorrected_errors\": 0 }"
+        "  }"
+        "}";
+
+    guint warnings = 99;
+    GError *err = NULL;
+    g_assert_true (puls_smart_parser_validate_schema (sas_hdd_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 0);
+    g_assert_true (puls_smart_json_has_device_data (sas_hdd_json));
+
+    g_autoptr(PulsSmartData) hdd = puls_smart_parser_parse_json (sas_hdd_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (hdd);
+    g_assert_cmpstr (puls_smart_data_get_vendor (hdd), ==, "SEAGATE");
+    g_assert_cmpstr (puls_smart_data_get_scsi_product (hdd), ==, "ST8000NM0075");
+    g_assert_cmpstr (puls_smart_data_get_scsi_revision (hdd), ==, "E004");
+    g_assert_cmpstr (puls_smart_data_get_model_name (hdd), ==, "SEAGATE ST8000NM0075");
+    g_assert_cmpstr (puls_smart_data_get_firmware_version (hdd), ==, "E004");
+    g_assert_cmpstr (puls_smart_data_get_serial_number (hdd), ==, "ZA123456");
+    g_assert_cmpstr (puls_smart_data_get_standard (hdd), ==, "SPC-4");
+    g_assert_cmpstr (puls_smart_data_get_interface_type (hdd), ==, "SAS (SPL-3)");
+    g_assert_cmpint (puls_smart_data_get_transport_protocol (hdd), ==, PULS_TRANSPORT_SAS);
+    g_assert_cmpint (puls_smart_data_get_drive_type (hdd), ==, PULS_DRIVE_TYPE_SAS_HDD);
+    g_assert_cmpint (puls_smart_data_get_health (hdd), ==, PULS_HEALTH_GOOD);
+    g_assert_cmpstr (puls_smart_data_get_scsi_health_str (hdd), ==, "OK");
+    g_assert_cmpint (puls_smart_data_get_scsi_grown_defect_list (hdd), ==, 0);
+    g_assert_cmpuint (puls_smart_data_get_scsi_start_stop_cycles (hdd), ==, 48);
+    g_assert_cmpuint (puls_smart_data_get_power_cycle_count (hdd), ==, 48);
+
+    /* 2. Enterprise SAS SSD with endurance indicator >= 90% -> Caution */
+    const gchar *sas_ssd_json =
+        "{"
+        "  \"device\": { \"name\": \"/dev/sdd\", \"type\": \"scsi\", \"protocol\": \"SCSI\" },"
+        "  \"vendor\": \"SAMSUNG\","
+        "  \"product\": \"MZILT1T9HAJQ\","
+        "  \"revision\": \"GXA5\","
+        "  \"scsi_serial_number\": \"S49XNA001\","
+        "  \"scsi_transport_protocol\": { \"name\": \"SAS\" },"
+        "  \"rotation_rate\": 0,"
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"scsi_percentage_used_endurance_indicator\": 92"
+        "}";
+    g_autoptr(PulsSmartData) ssd = puls_smart_parser_parse_json (sas_ssd_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (ssd);
+    g_assert_cmpstr (puls_smart_data_get_serial_number (ssd), ==, "S49XNA001");
+    g_assert_cmpint (puls_smart_data_get_drive_type (ssd), ==, PULS_DRIVE_TYPE_SAS_SSD);
+    g_assert_cmpint (puls_smart_data_get_scsi_endurance_used_pct (ssd), ==, 92);
+    g_assert_cmpint (puls_smart_data_get_health_percent (ssd), ==, 8);
+    g_assert_cmpint (puls_smart_data_get_health (ssd), ==, PULS_HEALTH_CAUTION);
+    g_assert_nonnull (strstr (puls_smart_data_get_scsi_health_str (ssd), "92%"));
+
+    /* 3. Degraded SAS HDD with grown defects and uncorrected read errors */
+    const gchar *degraded_sas_json =
+        "{"
+        "  \"device\": { \"name\": \"/dev/sde\", \"protocol\": \"SAS\" },"
+        "  \"vendor\": \"HGST\","
+        "  \"product\": \"HUH721010AL\","
+        "  \"revision\": \"A21D\","
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"scsi_grown_defect_list\": 7,"
+        "  \"scsi_error_counter_log\": {"
+        "    \"read\": { \"total_uncorrected_errors\": 3 },"
+        "    \"write\": { \"total_uncorrected_errors\": 0 }"
+        "  }"
+        "}";
+    g_autoptr(PulsSmartData) deg = puls_smart_parser_parse_json (degraded_sas_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (deg);
+    g_assert_cmpint (puls_smart_data_get_health (deg), ==, PULS_HEALTH_CAUTION);
+    g_assert_cmpint (puls_smart_data_get_scsi_grown_defect_list (deg), ==, 7);
+    g_assert_cmpuint (puls_smart_data_get_error_count_total (deg), ==, 3);
+    g_assert_nonnull (strstr (puls_smart_data_get_scsi_health_str (deg), "3 uncorrected"));
+
+    /* 4. Failing SCSI drive */
+    const gchar *fail_scsi_json =
+        "{"
+        "  \"device\": { \"name\": \"/dev/sdf\", \"protocol\": \"SCSI\" },"
+        "  \"vendor\": \"HITACHI\","
+        "  \"product\": \"HUS724040ALS\","
+        "  \"smart_status\": { \"passed\": false }"
+        "}";
+    g_autoptr(PulsSmartData) failed = puls_smart_parser_parse_json (fail_scsi_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (failed);
+    g_assert_cmpint (puls_smart_data_get_health (failed), ==, PULS_HEALTH_BAD);
+    g_assert_cmpstr (puls_smart_data_get_scsi_health_str (failed), ==, "Failed");
+
+    /* 5. Schema containment on malformed SCSI sub-objects */
+    const gchar *bad_scsi_json =
+        "{"
+        "  \"device\": { \"protocol\": \"SCSI\" },"
+        "  \"vendor\": \"DELL\","
+        "  \"product\": \"ENT_SAS\","
+        "  \"scsi_start_stop_cycle_counter\": \"bad\","
+        "  \"scsi_error_counter_log\": []"
+        "}";
+    g_assert_true (puls_smart_parser_validate_schema (bad_scsi_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 2);
+    g_autoptr(PulsSmartData) bad = puls_smart_parser_parse_json (bad_scsi_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (bad);
+    g_assert_cmpstr (puls_smart_data_get_model_name (bad), ==, "DELL ENT_SAS");
+}
+
 int
 main (int argc, char **argv)
 {
@@ -890,6 +1023,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/schema-validation-and-recovery", test_parser_schema_validation_and_recovery);
     g_test_add_func ("/parser/ata-identification", test_parser_ata_identification);
     g_test_add_func ("/parser/nvme-identification", test_parser_nvme_identification);
+    g_test_add_func ("/parser/scsi-sas-identification", test_parser_scsi_sas_identification);
 
     return g_test_run ();
 }

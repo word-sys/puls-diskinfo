@@ -180,6 +180,31 @@ run_headless_scan (gboolean json_output)
             json_builder_add_string_value (builder, puls_smart_data_get_serial_number (data) ? puls_smart_data_get_serial_number (data) : "Unknown");
             json_builder_set_member_name (builder, "firmware");
             json_builder_add_string_value (builder, puls_smart_data_get_firmware_version (data) ? puls_smart_data_get_firmware_version (data) : "Unknown");
+            const gchar *vendor = puls_smart_data_get_vendor (data);
+            if (vendor != NULL) {
+                json_builder_set_member_name (builder, "vendor");
+                json_builder_add_string_value (builder, vendor);
+            }
+            const gchar *scsi_rev = puls_smart_data_get_scsi_revision (data);
+            if (scsi_rev != NULL) {
+                json_builder_set_member_name (builder, "scsi_revision");
+                json_builder_add_string_value (builder, scsi_rev);
+            }
+            gint64 grown_defects = puls_smart_data_get_scsi_grown_defect_list (data);
+            if (grown_defects >= 0) {
+                json_builder_set_member_name (builder, "scsi_grown_defect_list");
+                json_builder_add_int_value (builder, grown_defects);
+            }
+            gint scsi_endurance = puls_smart_data_get_scsi_endurance_used_pct (data);
+            if (scsi_endurance >= 0) {
+                json_builder_set_member_name (builder, "scsi_endurance_used_pct");
+                json_builder_add_int_value (builder, (gint64)scsi_endurance);
+            }
+            const gchar *scsi_health = puls_smart_data_get_scsi_health_str (data);
+            if (scsi_health != NULL) {
+                json_builder_set_member_name (builder, "scsi_health");
+                json_builder_add_string_value (builder, scsi_health);
+            }
             json_builder_set_member_name (builder, "drive_type");
             json_builder_add_string_value (builder, puls_drive_type_to_string (puls_smart_data_get_drive_type (data)));
             json_builder_set_member_name (builder, "transport_protocol");
@@ -346,6 +371,15 @@ run_headless_scan (gboolean json_output)
         g_print ("  Model:         %s\n", puls_smart_data_get_model_name (data) ? puls_smart_data_get_model_name (data) : "Unknown");
         g_print ("  Serial:        %s\n", puls_smart_data_get_serial_number (data) ? puls_smart_data_get_serial_number (data) : "Unknown");
         g_print ("  Firmware:      %s\n", puls_smart_data_get_firmware_version (data) ? puls_smart_data_get_firmware_version (data) : "Unknown");
+        const gchar *vendor = puls_smart_data_get_vendor (data);
+        if (vendor != NULL)
+            g_print ("  Vendor:        %s\n", vendor);
+        const gchar *scsi_health = puls_smart_data_get_scsi_health_str (data);
+        if (scsi_health != NULL)
+            g_print ("  SCSI Health:   %s\n", scsi_health);
+        gint64 grown_defects = puls_smart_data_get_scsi_grown_defect_list (data);
+        if (grown_defects >= 0)
+            g_print ("  Grown Defects: %" G_GINT64_FORMAT "\n", grown_defects);
 
         PulsDriveType dtype = puls_smart_data_get_drive_type (data);
         if (dtype != PULS_DRIVE_TYPE_UNKNOWN)

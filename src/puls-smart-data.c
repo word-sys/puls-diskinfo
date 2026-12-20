@@ -126,6 +126,13 @@ struct _PulsSmartData {
     gchar        *model_name;
     gchar        *serial_number;
     gchar        *firmware_version;
+    gchar        *vendor;
+    gchar        *scsi_product;
+    gchar        *scsi_revision;
+    gchar        *scsi_health_str;
+    gint64        scsi_grown_defect_list;
+    gint          scsi_endurance_used_pct;
+    guint64       scsi_start_stop_cycles;
     gchar        *interface_type;
     gchar        *standard;
     gchar        *transfer_mode;
@@ -226,6 +233,10 @@ puls_smart_data_finalize (GObject *object)
     g_free (self->model_name);
     g_free (self->serial_number);
     g_free (self->firmware_version);
+    g_free (self->vendor);
+    g_free (self->scsi_product);
+    g_free (self->scsi_revision);
+    g_free (self->scsi_health_str);
     g_free (self->interface_type);
     g_free (self->standard);
     g_free (self->transfer_mode);
@@ -293,6 +304,13 @@ puls_smart_data_init (PulsSmartData *self)
     self->model_name       = NULL;
     self->serial_number    = NULL;
     self->firmware_version = NULL;
+    self->vendor           = NULL;
+    self->scsi_product     = NULL;
+    self->scsi_revision    = NULL;
+    self->scsi_health_str  = NULL;
+    self->scsi_grown_defect_list  = -1;
+    self->scsi_endurance_used_pct = -1;
+    self->scsi_start_stop_cycles  = 0;
     self->interface_type   = NULL;
     self->standard         = NULL;
     self->transfer_mode    = NULL;
@@ -408,6 +426,10 @@ IMPL_STRING_ACCESSOR (zfs_member_status)
 IMPL_STRING_ACCESSOR (model_name)
 IMPL_STRING_ACCESSOR (serial_number)
 IMPL_STRING_ACCESSOR (firmware_version)
+IMPL_STRING_ACCESSOR (vendor)
+IMPL_STRING_ACCESSOR (scsi_product)
+IMPL_STRING_ACCESSOR (scsi_revision)
+IMPL_STRING_ACCESSOR (scsi_health_str)
 IMPL_STRING_ACCESSOR (interface_type)
 IMPL_STRING_ACCESSOR (standard)
 IMPL_STRING_ACCESSOR (transfer_mode)
@@ -1653,6 +1675,48 @@ puls_smart_data_clear_nvme_power_states (PulsSmartData *self)
         g_free (ps->label);
     }
     g_array_set_size (self->nvme_power_states, 0);
+}
+
+gint64
+puls_smart_data_get_scsi_grown_defect_list (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), -1);
+    return self->scsi_grown_defect_list;
+}
+
+void
+puls_smart_data_set_scsi_grown_defect_list (PulsSmartData *self, gint64 count)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->scsi_grown_defect_list = (count < 0) ? -1 : count;
+}
+
+gint
+puls_smart_data_get_scsi_endurance_used_pct (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), -1);
+    return self->scsi_endurance_used_pct;
+}
+
+void
+puls_smart_data_set_scsi_endurance_used_pct (PulsSmartData *self, gint pct)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->scsi_endurance_used_pct = (pct < 0) ? -1 : CLAMP (pct, 0, 100);
+}
+
+guint64
+puls_smart_data_get_scsi_start_stop_cycles (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->scsi_start_stop_cycles;
+}
+
+void
+puls_smart_data_set_scsi_start_stop_cycles (PulsSmartData *self, guint64 cycles)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->scsi_start_stop_cycles = cycles;
 }
 
 const gchar *

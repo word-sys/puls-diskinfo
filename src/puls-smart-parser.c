@@ -893,6 +893,221 @@ extract_exit_status_from_root (JsonObject *root)
     return (val < 0) ? -1 : (gint)(val & 0xFF);
 }
 
+static gchar *
+dup_trimmed_nonempty (const gchar *str)
+{
+    if (str == NULL || *str == '\0')
+        return NULL;
+
+    gchar *copy = g_strdup (str);
+    g_strstrip (copy);
+    if (copy[0] == '\0') {
+        g_free (copy);
+        return NULL;
+    }
+    return copy;
+}
+
+static gboolean
+json_looks_like_scsi_device (JsonObject *root)
+{
+    JsonObject *device = json_object_get_object_safe (root, "device");
+    if (device != NULL) {
+        const gchar *proto = json_object_get_string_safe (device, "protocol");
+        const gchar *type  = json_object_get_string_safe (device, "type");
+        if (proto != NULL &&
+            (g_ascii_strcasecmp (proto, "SCSI") == 0 ||
+             g_ascii_strcasecmp (proto, "SAS") == 0)) {
+            return TRUE;
+        }
+        if (type != NULL &&
+            (g_ascii_strcasecmp (type, "scsi") == 0 ||
+             g_ascii_strcasecmp (type, "sas") == 0)) {
+            return TRUE;
+        }
+    }
+
+    if (json_object_has_member (root, "scsi_version") ||
+        json_object_has_member (root, "scsi_transport_protocol") ||
+        json_object_has_member (root, "scsi_grown_defect_list") ||
+        json_object_has_member (root, "scsi_start_stop_cycle_counter") ||
+        json_object_has_member (root, "scsi_error_counter_log") ||
+        json_object_has_member (root, "scsi_percentage_used_endurance_indicator")) {
+        return TRUE;
+    }
+
+    if (json_object_has_member (root, "vendor") &&
+        (json_object_has_member (root, "product") ||
+         json_object_has_member (root, "revision"))) {
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static void
+parse_scsi_data (JsonObject    *root,
+                 PulsSmartData *data)
+{
+    if (!json_looks_like_scsi_device (root))
+        return;
+
+    const gchar *raw_vendor = json_object_get_string_safe (root, "vendor");
+    if (raw_vendor == NULL)
+        raw_vendor = json_object_get_string_safe (root, "scsi_vendor");
+    g_autofree gchar *vendor = dup_trimmed_nonempty (raw_vendor);
+    if (vendor != NULL)
+        puls_smart_data_set_vendor (data, vendor);
+
+    const gchar *raw_product = json_object_get_string_safe (root, "product");
+    if (raw_product == NULL)
+        raw_product = json_object_get_string_safe (root, "scsi_product");
+    g_autofree gchar *product = dup_trimmed_nonempty (raw_product);
+    if (product != NULL)
+        puls_smart_data_set_scsi_product (data, product);
+
+    const gchar *raw_rev = json_object_get_string_safe (root, "revision");
+    if (raw_rev == NULL)
+        raw_rev = json_object_get_string_safe (root, "scsi_revision");
+    g_autofree gchar *revision = dup_trimmed_nonempty (raw_rev);
+    if (revision != NULL) {
+        puls_smart_data_set_scsi_revision (data, revision);
+        if (puls_smart_data_get_firmware_version (data) == NULL)
+            puls_smart_data_set_firmware_version (data, revision);
+    }
+
+    if (puls_smart_data_get_model_name (data) == NULL) {
+        if (vendor != NULL && product != NULL) {
+            g_autofree gchar *combined = g_strdup_printf ("%s %s", vendor, product);
+            puls_smart_data_set_model_name (data, combined);
+        } else if (product != NULL) {
+            puls_smart_data_set_model_name (data, product);
+        } else if (vendor != NULL) {
+            puls_smart_data_set_model_name (data, vendor);
+        }
+    }
+
+    if (puls_smart_data_get_serial_number (data) == NULL) {
+        g_autofree gchar *serial = dup_trimmed_nonempty (
+            json_object_get_string_safe (root, "scsi_serial_number"));
+        if (serial != NULL)
+            puls_smart_data_set_serial_number (data, serial);
+    }
+
+    const gchar *scsi_ver = json_object_get_string_safe (root, "scsi_version");
+    if (scsi_ver && *scsi_ver && puls_smart_data_get_standard (data) == NULL)
+        puls_smart_data_set_standard (data, scsi_ver);
+
+    /* Transport & SAS classification */
+    gboolean is_sas = FALSE;
+    g_autofree gchar *transport_name = NULL;
+
+    JsonObject *tp_obj = json_object_get_object_safe (root, "scsi_transport_protocol");
+    if (tp_obj != NULL) {
+        const gchar *name = json_object_get_string_safe (tp_obj, "name");
+        if (name && *name)
+            transport_name = g_strdup (name);
+    } else if (json_object_has_member (root, "scsi_transport_protocol")) {
+        const gchar *name = json_object_get_string_safe (root, "scsi_transport_protocol");
+        if (name && *name)
+            transport_name = g_strdup (name);
+    }
+
+    if (transport_name != NULL) {
+        g_autofree gchar *lower = g_ascii_strdown (transport_name, -1);
+        if (strstr (lower, "sas") != NULL)
+            is_sas = TRUE;
+        puls_smart_data_set_interface_type (data, transport_name);
+        if (puls_smart_data_get_protocol_version (data) == NULL)
+            puls_smart_data_set_protocol_version (data, transport_name);
+    }
+
+    JsonObject *device = json_object_get_object_safe (root, "device");
+    if (!is_sas && device != NULL) {
+        const gchar *proto = json_object_get_string_safe (device, "protocol");
+        const gchar *type  = json_object_get_string_safe (device, "type");
+        if ((proto && g_ascii_strcasecmp (proto, "SAS") == 0) ||
+            (type && g_ascii_strcasecmp (type, "sas") == 0)) {
+            is_sas = TRUE;
+        }
+    }
+
+    if (is_sas) {
+        puls_smart_data_set_transport_protocol (data, PULS_TRANSPORT_SAS);
+        gint rpm = puls_smart_data_get_rotation_rpm (data);
+        if (rpm == 0)
+            puls_smart_data_set_drive_type (data, PULS_DRIVE_TYPE_SAS_SSD);
+        else if (rpm > 0)
+            puls_smart_data_set_drive_type (data, PULS_DRIVE_TYPE_SAS_HDD);
+    } else if (puls_smart_data_get_transport_protocol (data) == PULS_TRANSPORT_UNKNOWN) {
+        puls_smart_data_set_transport_protocol (data, PULS_TRANSPORT_SAS);
+    }
+
+    /* Start/stop cycles */
+    JsonObject *cycles_obj = json_object_get_object_safe (root, "scsi_start_stop_cycle_counter");
+    if (cycles_obj != NULL) {
+        gint64 cycles = json_object_get_int_safe (cycles_obj, "accumulated_start_stop_cycles", -1);
+        if (cycles >= 0) {
+            puls_smart_data_set_scsi_start_stop_cycles (data, (guint64)cycles);
+            if (puls_smart_data_get_power_cycle_count (data) == 0 && cycles > 0)
+                puls_smart_data_set_power_cycle_count (data, (guint64)cycles);
+        }
+    }
+
+    /* Grown defect list */
+    gint64 grown_defects = json_object_get_int_safe (root, "scsi_grown_defect_list", -1);
+    if (grown_defects >= 0)
+        puls_smart_data_set_scsi_grown_defect_list (data, grown_defects);
+
+    /* Endurance indicator (SAS SSD) */
+    gint64 endurance_used = json_object_get_int_safe (root, "scsi_percentage_used_endurance_indicator", -1);
+    if (endurance_used >= 0 && endurance_used <= 100) {
+        puls_smart_data_set_scsi_endurance_used_pct (data, (gint)endurance_used);
+        if (puls_smart_data_get_health_percent (data) < 0)
+            puls_smart_data_set_health_percent (data, (gint)(100 - endurance_used));
+    }
+
+    /* Uncorrected error counter log */
+    guint64 uncorrected_errors = 0;
+    JsonObject *err_log = json_object_get_object_safe (root, "scsi_error_counter_log");
+    if (err_log != NULL) {
+        static const gchar * const phases[] = { "read", "write", "verify" };
+        for (gsize i = 0; i < G_N_ELEMENTS (phases); i++) {
+            JsonObject *sub = json_object_get_object_safe (err_log, phases[i]);
+            if (sub != NULL) {
+                gint64 uerr = json_object_get_int_safe (sub, "total_uncorrected_errors", 0);
+                if (uerr > 0)
+                    uncorrected_errors += (guint64)uerr;
+            }
+        }
+        if (uncorrected_errors > 0 && puls_smart_data_get_error_count_total (data) == 0)
+            puls_smart_data_set_error_count_total (data, uncorrected_errors);
+    }
+
+    /* SCSI/SAS health summary */
+    PulsHealthStatus health = puls_smart_data_get_health (data);
+    if (health == PULS_HEALTH_BAD) {
+        puls_smart_data_set_scsi_health_str (data, "Failed");
+    } else if (uncorrected_errors > 0) {
+        puls_smart_data_set_health (data, PULS_HEALTH_CAUTION);
+        g_autofree gchar *msg = g_strdup_printf ("Caution: %" G_GUINT64_FORMAT " uncorrected errors",
+                                                 uncorrected_errors);
+        puls_smart_data_set_scsi_health_str (data, msg);
+    } else if (grown_defects > 0) {
+        puls_smart_data_set_health (data, PULS_HEALTH_CAUTION);
+        g_autofree gchar *msg = g_strdup_printf ("Caution: %" G_GINT64_FORMAT " grown defects",
+                                                 grown_defects);
+        puls_smart_data_set_scsi_health_str (data, msg);
+    } else if (endurance_used >= 90) {
+        puls_smart_data_set_health (data, PULS_HEALTH_CAUTION);
+        g_autofree gchar *msg = g_strdup_printf ("Caution: endurance %" G_GINT64_FORMAT "%% used",
+                                                 endurance_used);
+        puls_smart_data_set_scsi_health_str (data, msg);
+    } else if (health == PULS_HEALTH_GOOD) {
+        puls_smart_data_set_scsi_health_str (data, "OK");
+    }
+}
+
 static void
 parse_smartctl_exit_status (JsonObject    *root,
                             PulsSmartData *data)
@@ -949,6 +1164,8 @@ count_schema_anomalies (JsonObject *root)
         "nvme_smart_health_information_log",
         "current_testing",
         "ata_smart_error_log",
+        "scsi_start_stop_cycle_counter",
+        "scsi_error_counter_log",
     };
 
     for (gsize i = 0; i < G_N_ELEMENTS (obj_members); i++) {
@@ -1249,6 +1466,7 @@ parse_smart_root_object (JsonObject  *root,
     parse_power_on_stats (root, data);
     parse_nvme_health (root, data);
     parse_self_test_status (root, data);
+    parse_scsi_data (root, data);
     parse_smartctl_exit_status (root, data);
 
     PulsPowerState pstate = puls_parse_smartctl_standby_json (raw_json);
@@ -1256,7 +1474,7 @@ parse_smart_root_object (JsonObject  *root,
         puls_smart_data_set_power_state (data, pstate);
 
     const gchar *device_path = puls_smart_data_get_device_path (data);
-    if (device_path)
+    if (device_path && puls_smart_data_get_drive_type (data) == PULS_DRIVE_TYPE_UNKNOWN)
         puls_smart_data_set_drive_type (data, puls_detect_drive_type (device_path));
 
     if (puls_smart_data_get_total_bytes_written (data) == 0) {
