@@ -118,6 +118,7 @@ struct _PulsSmartData {
     PulsTransportProtocol transport_protocol;
 
     PulsHealthStatus health;
+    gboolean         smart_available;
     gboolean         smart_enabled;
     gint             temperature;
     guint64 power_on_hours;
@@ -128,10 +129,17 @@ struct _PulsSmartData {
 
     gboolean supports_trim;
     gboolean supports_ncq;
+    gint     ncq_queue_depth;
     gboolean supports_apm;
     gboolean supports_aam;
     gboolean supports_devsleep;
     gboolean supports_write_cache;
+    gint     write_cache_state;
+    gboolean ata_security_supported;
+    gboolean ata_security_enabled;
+    gboolean ata_security_locked;
+    gboolean ata_security_frozen;
+    gchar   *ata_security_state_str;
     guint64  discard_granularity;
     guint64  discard_max_bytes;
 
@@ -196,6 +204,7 @@ puls_smart_data_finalize (GObject *object)
     g_free (self->standard);
     g_free (self->transfer_mode);
     g_free (self->form_factor);
+    g_free (self->ata_security_state_str);
 
     if (self->ata_attributes) {
         for (guint i = 0; i < self->ata_attributes->len; i++) {
@@ -261,6 +270,7 @@ puls_smart_data_init (PulsSmartData *self)
     self->drive_type       = PULS_DRIVE_TYPE_UNKNOWN;
     self->transport_protocol = PULS_TRANSPORT_UNKNOWN;
     self->health           = PULS_HEALTH_UNKNOWN;
+    self->smart_available  = FALSE;
     self->smart_enabled    = FALSE;
     self->temperature      = -1;
     self->power_on_hours   = 0;
@@ -269,10 +279,17 @@ puls_smart_data_init (PulsSmartData *self)
     self->total_bytes_read    = 0;
     self->supports_trim = FALSE;
     self->supports_ncq  = FALSE;
+    self->ncq_queue_depth = -1;
     self->supports_apm  = FALSE;
     self->supports_aam  = FALSE;
     self->supports_devsleep = FALSE;
     self->supports_write_cache = FALSE;
+    self->write_cache_state = -1;
+    self->ata_security_supported = FALSE;
+    self->ata_security_enabled = FALSE;
+    self->ata_security_locked = FALSE;
+    self->ata_security_frozen = FALSE;
+    self->ata_security_state_str = NULL;
     self->discard_granularity  = 0;
     self->discard_max_bytes    = 0;
     self->ata_attributes = g_array_new (FALSE, TRUE, sizeof (PulsSmartAttribute));
@@ -474,6 +491,20 @@ puls_smart_data_set_health (PulsSmartData *self, PulsHealthStatus val)
 }
 
 gboolean
+puls_smart_data_get_smart_available (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), FALSE);
+    return self->smart_available;
+}
+
+void
+puls_smart_data_set_smart_available (PulsSmartData *self, gboolean val)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->smart_available = val;
+}
+
+gboolean
 puls_smart_data_get_smart_enabled (PulsSmartData *self)
 {
     g_return_val_if_fail (PULS_IS_SMART_DATA (self), FALSE);
@@ -544,8 +575,60 @@ IMPL_BOOL_ACCESSOR (supports_apm)
 IMPL_BOOL_ACCESSOR (supports_aam)
 IMPL_BOOL_ACCESSOR (supports_devsleep)
 IMPL_BOOL_ACCESSOR (supports_write_cache)
+IMPL_BOOL_ACCESSOR (ata_security_supported)
+IMPL_BOOL_ACCESSOR (ata_security_enabled)
+IMPL_BOOL_ACCESSOR (ata_security_locked)
+IMPL_BOOL_ACCESSOR (ata_security_frozen)
 
 #undef IMPL_BOOL_ACCESSOR
+
+gint
+puls_smart_data_get_write_cache_state (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), -1);
+    return self->write_cache_state;
+}
+
+void
+puls_smart_data_set_write_cache_state (PulsSmartData *self, gint state)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    if (state < 0) {
+        self->write_cache_state = -1;
+    } else {
+        self->write_cache_state = (state != 0) ? 1 : 0;
+        self->supports_write_cache = (state != 0);
+    }
+}
+
+gint
+puls_smart_data_get_ncq_queue_depth (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), -1);
+    return self->ncq_queue_depth;
+}
+
+void
+puls_smart_data_set_ncq_queue_depth (PulsSmartData *self, gint depth)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->ncq_queue_depth = (depth < 0) ? -1 : depth;
+}
+
+const gchar *
+puls_smart_data_get_ata_security_state_str (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), NULL);
+    return self->ata_security_state_str;
+}
+
+void
+puls_smart_data_set_ata_security_state_str (PulsSmartData *self, const gchar *val)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    g_free (self->ata_security_state_str);
+    self->ata_security_state_str = g_strdup (val);
+}
 
 guint64
 puls_smart_data_get_discard_granularity (PulsSmartData *self)

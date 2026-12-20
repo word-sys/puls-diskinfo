@@ -259,15 +259,17 @@ typedef enum {
 } PulsSmartctlExitBit;
 
 PulsHealthStatus puls_smart_data_get_health          (PulsSmartData *self);
+gboolean         puls_smart_data_get_smart_available (PulsSmartData *self);
 gboolean         puls_smart_data_get_smart_enabled   (PulsSmartData *self);
 gint             puls_smart_data_get_temperature     (PulsSmartData *self);
 PulsPowerState   puls_smart_data_get_power_state     (PulsSmartData *self);
 gint             puls_smart_data_get_smartctl_exit_status (PulsSmartData *self);
 
-void puls_smart_data_set_health        (PulsSmartData *self, PulsHealthStatus val);
-void puls_smart_data_set_smart_enabled (PulsSmartData *self, gboolean val);
-void puls_smart_data_set_temperature   (PulsSmartData *self, gint val);
-void puls_smart_data_set_power_state   (PulsSmartData *self, PulsPowerState state);
+void puls_smart_data_set_health          (PulsSmartData *self, PulsHealthStatus val);
+void puls_smart_data_set_smart_available (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_smart_enabled   (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_temperature     (PulsSmartData *self, gint val);
+void puls_smart_data_set_power_state     (PulsSmartData *self, PulsPowerState state);
 void puls_smart_data_set_smartctl_exit_status (PulsSmartData *self, gint exit_status);
 
 
@@ -288,6 +290,8 @@ gboolean puls_smart_data_get_supports_apm  (PulsSmartData *self);
 gboolean puls_smart_data_get_supports_aam  (PulsSmartData *self);
 gboolean puls_smart_data_get_supports_devsleep (PulsSmartData *self);
 gboolean puls_smart_data_get_supports_write_cache (PulsSmartData *self);
+gint     puls_smart_data_get_write_cache_state    (PulsSmartData *self); /* -1 unknown, 0 disabled, 1 enabled */
+gint     puls_smart_data_get_ncq_queue_depth      (PulsSmartData *self); /* -1 unknown, >= 0 depth */
 guint64  puls_smart_data_get_discard_granularity  (PulsSmartData *self);
 guint64  puls_smart_data_get_discard_max_bytes    (PulsSmartData *self);
 
@@ -297,8 +301,23 @@ void puls_smart_data_set_supports_apm  (PulsSmartData *self, gboolean val);
 void puls_smart_data_set_supports_aam  (PulsSmartData *self, gboolean val);
 void puls_smart_data_set_supports_devsleep (PulsSmartData *self, gboolean val);
 void puls_smart_data_set_supports_write_cache (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_write_cache_state    (PulsSmartData *self, gint state);
+void puls_smart_data_set_ncq_queue_depth      (PulsSmartData *self, gint depth);
 void puls_smart_data_set_discard_granularity  (PulsSmartData *self, guint64 val);
 void puls_smart_data_set_discard_max_bytes    (PulsSmartData *self, guint64 val);
+
+/* ATA Security Mode */
+gboolean     puls_smart_data_get_ata_security_supported (PulsSmartData *self);
+gboolean     puls_smart_data_get_ata_security_enabled   (PulsSmartData *self);
+gboolean     puls_smart_data_get_ata_security_locked    (PulsSmartData *self);
+gboolean     puls_smart_data_get_ata_security_frozen    (PulsSmartData *self);
+const gchar *puls_smart_data_get_ata_security_state_str (PulsSmartData *self);
+
+void puls_smart_data_set_ata_security_supported (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_ata_security_enabled   (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_ata_security_locked    (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_ata_security_frozen    (PulsSmartData *self, gboolean val);
+void puls_smart_data_set_ata_security_state_str (PulsSmartData *self, const gchar *val);
 
 const gchar     *puls_smart_data_get_standard     (PulsSmartData *self);
 const gchar     *puls_smart_data_get_transfer_mode (PulsSmartData *self);

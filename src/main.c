@@ -148,6 +148,25 @@ run_headless_scan (gboolean json_output)
             json_builder_add_boolean_value (builder, puls_smart_data_get_supports_trim (data));
             json_builder_set_member_name (builder, "supports_write_cache");
             json_builder_add_boolean_value (builder, puls_smart_data_get_supports_write_cache (data));
+            gint wc_state = puls_smart_data_get_write_cache_state (data);
+            if (wc_state >= 0) {
+                json_builder_set_member_name (builder, "write_cache_state");
+                json_builder_add_string_value (builder, wc_state ? "Enabled" : "Disabled");
+            }
+            gint ncq_qd = puls_smart_data_get_ncq_queue_depth (data);
+            if (ncq_qd > 0) {
+                json_builder_set_member_name (builder, "ncq_queue_depth");
+                json_builder_add_int_value (builder, (gint64)ncq_qd);
+            }
+            const gchar *sec_str = puls_smart_data_get_ata_security_state_str (data);
+            if (sec_str != NULL) {
+                json_builder_set_member_name (builder, "ata_security_state");
+                json_builder_add_string_value (builder, sec_str);
+                json_builder_set_member_name (builder, "ata_security_locked");
+                json_builder_add_boolean_value (builder, puls_smart_data_get_ata_security_locked (data));
+                json_builder_set_member_name (builder, "ata_security_frozen");
+                json_builder_add_boolean_value (builder, puls_smart_data_get_ata_security_frozen (data));
+            }
             json_builder_set_member_name (builder, "rotation_rpm");
             json_builder_add_int_value (builder, puls_smart_data_get_rotation_rpm (data));
             json_builder_set_member_name (builder, "temperature_c");
@@ -289,6 +308,14 @@ run_headless_scan (gboolean json_output)
 
         gboolean wc = puls_smart_data_get_supports_write_cache (data);
         g_print ("  Write Cache:   %s\n", wc ? "Enabled" : "Disabled / Unsupported");
+
+        gint ncq_qd = puls_smart_data_get_ncq_queue_depth (data);
+        if (ncq_qd > 0)
+            g_print ("  NCQ Depth:     %d\n", ncq_qd);
+
+        const gchar *sec_str = puls_smart_data_get_ata_security_state_str (data);
+        if (sec_str != NULL)
+            g_print ("  ATA Security:  %s\n", sec_str);
 
         gint rpm = puls_smart_data_get_rotation_rpm (data);
         if (rpm == 0)

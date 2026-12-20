@@ -1752,19 +1752,29 @@ puls_disk_info_view_set_data (PulsDiskInfoView *self,
     gboolean has_smart = puls_smart_data_get_smart_enabled (data);
     gboolean trim = puls_smart_data_get_supports_trim (data);
     gboolean ncq  = puls_smart_data_get_supports_ncq (data);
+    gint ncq_qd   = puls_smart_data_get_ncq_queue_depth (data);
     gboolean apm  = puls_smart_data_get_supports_apm (data);
     gboolean aam  = puls_smart_data_get_supports_aam (data);
     gboolean ds   = puls_smart_data_get_supports_devsleep (data);
     gboolean wc   = puls_smart_data_get_supports_write_cache (data);
+    gboolean sec_locked = puls_smart_data_get_ata_security_locked (data);
+    gboolean sec_frozen = puls_smart_data_get_ata_security_frozen (data);
 
     g_autoptr(GString) feats = g_string_new (NULL);
     if (has_smart) g_string_append (feats, "SMART ");
     if (aam) g_string_append (feats, "AAM ");
     if (apm) g_string_append (feats, "APM ");
-    if (ncq) g_string_append (feats, "NCQ ");
+    if (ncq) {
+        if (ncq_qd > 0)
+            g_string_append_printf (feats, "NCQ(QD%d) ", ncq_qd);
+        else
+            g_string_append (feats, "NCQ ");
+    }
     if (trim) g_string_append (feats, "TRIM ");
     if (ds) g_string_append (feats, "DevSleep ");
     if (wc) g_string_append (feats, "WriteCache ");
+    if (sec_locked) g_string_append (feats, "SecLocked ");
+    else if (sec_frozen) g_string_append (feats, "SecFrozen ");
 
     if (feats->len > 0)
         g_string_truncate (feats, feats->len - 1);

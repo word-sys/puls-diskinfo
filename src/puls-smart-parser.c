@@ -172,6 +172,78 @@ sata_speed_to_mode (const gchar *speed_str)
 }
 
 static void
+parse_ata_security (JsonObject    *root,
+                    PulsSmartData *data)
+{
+    JsonObject *sec = json_object_get_object_safe (root, "ata_security");
+    if (sec == NULL)
+        return;
+
+    const gchar *raw_str = json_object_get_string_safe (sec, "string");
+    gint64 state_mask = json_object_get_int_safe (sec, "state", -1);
+    g_autofree gchar *lower = (raw_str && *raw_str) ? g_ascii_strdown (raw_str, -1) : NULL;
+
+    gboolean supported = FALSE;
+    gboolean enabled   = FALSE;
+    gboolean locked    = FALSE;
+    gboolean frozen    = FALSE;
+
+    if (!json_object_has_valid_boolean (sec, "supported", &supported)) {
+        if (state_mask >= 0)
+            supported = (state_mask & 0x0001) != 0;
+        else if (lower != NULL)
+            supported = (strstr (lower, "supported") != NULL &&
+                         strstr (lower, "not supported") == NULL);
+    }
+
+    if (!json_object_has_valid_boolean (sec, "enabled", &enabled)) {
+        if (state_mask >= 0)
+            enabled = (state_mask & 0x0002) != 0;
+        else if (lower != NULL)
+            enabled = (strstr (lower, "enabled") != NULL &&
+                       strstr (lower, "not enabled") == NULL);
+    }
+
+    if (!json_object_has_valid_boolean (sec, "locked", &locked)) {
+        if (state_mask >= 0)
+            locked = (state_mask & 0x0004) != 0;
+        else if (lower != NULL)
+            locked = (strstr (lower, "locked") != NULL &&
+                      strstr (lower, "not locked") == NULL);
+    }
+
+    if (!json_object_has_valid_boolean (sec, "frozen", &frozen)) {
+        if (state_mask >= 0)
+            frozen = (state_mask & 0x0008) != 0;
+        else if (lower != NULL)
+            frozen = (strstr (lower, "frozen") != NULL &&
+                      strstr (lower, "not frozen") == NULL);
+    }
+
+    if (enabled || locked || frozen)
+        supported = TRUE;
+
+    puls_smart_data_set_ata_security_supported (data, supported);
+    puls_smart_data_set_ata_security_enabled (data, enabled);
+    puls_smart_data_set_ata_security_locked (data, locked);
+    puls_smart_data_set_ata_security_frozen (data, frozen);
+
+    if (raw_str && *raw_str) {
+        puls_smart_data_set_ata_security_state_str (data, raw_str);
+    } else if (!supported) {
+        puls_smart_data_set_ata_security_state_str (data, "Not Supported");
+    } else {
+        g_autoptr(GString) s = g_string_new ("Supported");
+        g_string_append (s, enabled ? ", Enabled" : ", Disabled");
+        if (locked)
+            g_string_append (s, ", Locked");
+        if (frozen)
+            g_string_append (s, ", Frozen");
+        puls_smart_data_set_ata_security_state_str (data, s->str);
+    }
+}
+
+static void
 parse_device_info (JsonObject    *root,
                    PulsSmartData *data)
 {
@@ -242,13 +314,19 @@ parse_device_info (JsonObject    *root,
         }
     }
 
+    const gchar *sata_v_str = NULL;
     JsonObject *sata_v = json_object_get_object_safe (root, "sata_version");
     if (sata_v != NULL) {
-        const gchar *v_str = json_object_get_string_safe (sata_v, "string");
-        if (v_str && *v_str && !puls_smart_data_get_standard (data))
-            puls_smart_data_set_standard (data, v_str);
+        sata_v_str = json_object_get_string_safe (sata_v, "string");
+        if (sata_v_str && *sata_v_str) {
+            puls_smart_data_set_protocol_version (data, sata_v_str);
+            if (!puls_smart_data_get_standard (data))
+                puls_smart_data_set_standard (data, sata_v_str);
+        }
     }
 
+    gboolean have_speed_iface = FALSE;
+    gboolean have_transfer_mode = FALSE;
     JsonObject *speed_obj = json_object_get_object_safe (root, "interface_speed");
     if (speed_obj != NULL) {
         const gchar *curr_mode = NULL;
@@ -261,6 +339,7 @@ parse_device_info (JsonObject    *root,
             if (s && *s) {
                 g_autofree gchar *iface = g_strdup_printf ("SATA %s", s);
                 puls_smart_data_set_interface_type (data, iface);
+                have_speed_iface = TRUE;
             }
         }
         JsonObject *max_obj = json_object_get_object_safe (speed_obj, "max");
@@ -272,14 +351,53 @@ parse_device_info (JsonObject    *root,
         if (curr_mode && max_mode) {
             g_autofree gchar *mode = g_strdup_printf ("%s | %s", curr_mode, max_mode);
             puls_smart_data_set_transfer_mode (data, mode);
+            have_transfer_mode = TRUE;
         } else if (curr_mode) {
             puls_smart_data_set_transfer_mode (data, curr_mode);
+            have_transfer_mode = TRUE;
         }
     }
 
-    JsonObject *smart_status_obj = json_object_get_object_safe (root, "smart_status");
-    if (smart_status_obj != NULL)
-        puls_smart_data_set_smart_enabled (data, TRUE);
+    if (sata_v_str && *sata_v_str) {
+        const gchar *derived_speed = NULL;
+        if (strstr (sata_v_str, "6.0 Gb/s"))
+            derived_speed = "6.0 Gb/s";
+        else if (strstr (sata_v_str, "3.0 Gb/s"))
+            derived_speed = "3.0 Gb/s";
+        else if (strstr (sata_v_str, "1.5 Gb/s"))
+            derived_speed = "1.5 Gb/s";
+
+        if (!have_speed_iface) {
+            if (derived_speed != NULL) {
+                g_autofree gchar *iface = g_strdup_printf ("SATA %s", derived_speed);
+                puls_smart_data_set_interface_type (data, iface);
+            } else {
+                puls_smart_data_set_interface_type (data, sata_v_str);
+            }
+        }
+        if (!have_transfer_mode && derived_speed != NULL)
+            puls_smart_data_set_transfer_mode (data, sata_speed_to_mode (derived_speed));
+    }
+
+    gboolean explicit_smart_enabled = FALSE;
+    JsonObject *smart_sup = json_object_get_object_safe (root, "smart_support");
+    if (smart_sup != NULL) {
+        gboolean avail = FALSE;
+        if (json_object_has_valid_boolean (smart_sup, "available", &avail))
+            puls_smart_data_set_smart_available (data, avail);
+
+        gboolean en = FALSE;
+        if (json_object_has_valid_boolean (smart_sup, "enabled", &en)) {
+            puls_smart_data_set_smart_enabled (data, en);
+            explicit_smart_enabled = TRUE;
+        }
+    }
+
+    if (!explicit_smart_enabled) {
+        JsonObject *smart_status_obj = json_object_get_object_safe (root, "smart_status");
+        if (smart_status_obj != NULL)
+            puls_smart_data_set_smart_enabled (data, TRUE);
+    }
 
     JsonObject *trim_obj = json_object_get_object_safe (root, "trim");
     if (trim_obj != NULL) {
@@ -303,14 +421,30 @@ parse_device_info (JsonObject    *root,
     if (wc_obj == NULL)
         wc_obj = json_object_get_object_safe (root, "wcache");
     if (wc_obj != NULL) {
-        gboolean wc_enabled = json_object_get_boolean_safe (wc_obj, "enabled", FALSE);
-        puls_smart_data_set_supports_write_cache (data, wc_enabled);
+        gboolean wc_enabled = FALSE;
+        if (json_object_has_valid_boolean (wc_obj, "enabled", &wc_enabled))
+            puls_smart_data_set_write_cache_state (data, wc_enabled ? 1 : 0);
     }
 
     JsonObject *ncq_obj = json_object_get_object_safe (root, "sata_ncq");
     if (ncq_obj != NULL) {
-        gboolean ncq_supported = json_object_get_boolean_safe (ncq_obj, "supported", FALSE);
-        puls_smart_data_set_supports_ncq (data, ncq_supported);
+        gboolean has_sup = FALSE;
+        gboolean ncq_supported = FALSE;
+        has_sup = json_object_has_valid_boolean (ncq_obj, "supported", &ncq_supported);
+        if (has_sup)
+            puls_smart_data_set_supports_ncq (data, ncq_supported);
+
+        gint64 qd = json_object_get_int_safe (ncq_obj, "queue_depth", -1);
+        if (qd > 0 && qd <= 256) {
+            puls_smart_data_set_ncq_queue_depth (data, (gint)qd);
+            if (!has_sup)
+                puls_smart_data_set_supports_ncq (data, TRUE);
+        }
+    }
+    if (puls_smart_data_get_ncq_queue_depth (data) < 0) {
+        gint64 qd = json_object_get_int_safe (root, "ncq_queue_depth", -1);
+        if (qd > 0 && qd <= 256)
+            puls_smart_data_set_ncq_queue_depth (data, (gint)qd);
     }
 
     JsonObject *ds_obj = json_object_get_object_safe (root, "sata_devsleep");
@@ -318,6 +452,8 @@ parse_device_info (JsonObject    *root,
         gboolean ds_supported = json_object_get_boolean_safe (ds_obj, "supported", FALSE);
         puls_smart_data_set_supports_devsleep (data, ds_supported);
     }
+
+    parse_ata_security (root, data);
 }
 
 static void
@@ -610,7 +746,11 @@ count_schema_anomalies (JsonObject *root)
         "nvme_version",
         "sata_version",
         "interface_speed",
+        "smart_support",
         "smart_status",
+        "write_cache",
+        "sata_ncq",
+        "ata_security",
         "ata_smart_attributes",
         "power_on_time",
         "nvme_smart_health_information_log",

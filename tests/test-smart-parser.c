@@ -626,6 +626,139 @@ test_parser_schema_validation_and_recovery (void)
     }
 }
 
+static void
+test_parser_ata_identification (void)
+{
+    /* 1. Full reference ATA/SATA identification payload */
+    const gchar *ref_ata_json =
+        "{"
+        "  \"json_format_version\": [1, 0],"
+        "  \"smartctl\": { \"version\": [7, 3], \"exit_status\": 0 },"
+        "  \"device\": { \"name\": \"/dev/sda\", \"type\": \"ata\", \"protocol\": \"ATA\" },"
+        "  \"model_name\": \"Samsung SSD 870 EVO 1TB\","
+        "  \"serial_number\": \"S626NF0R987654\","
+        "  \"firmware_version\": \"SVT02B6Q\","
+        "  \"ata_version\": { \"string\": \"ACS-4 T13/BSR INCITS 529 revision 5\" },"
+        "  \"sata_version\": { \"string\": \"SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)\" },"
+        "  \"interface_speed\": {"
+        "    \"max\": { \"string\": \"6.0 Gb/s\" },"
+        "    \"current\": { \"string\": \"6.0 Gb/s\" }"
+        "  },"
+        "  \"user_capacity\": { \"bytes\": 1000204886016 },"
+        "  \"logical_block_size\": 512,"
+        "  \"physical_block_size\": 512,"
+        "  \"rotation_rate\": 0,"
+        "  \"smart_support\": { \"available\": true, \"enabled\": true },"
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"write_cache\": { \"enabled\": true },"
+        "  \"sata_ncq\": { \"supported\": true, \"queue_depth\": 32 },"
+        "  \"ata_security\": {"
+        "    \"state\": 41,"
+        "    \"string\": \"Supported, NOT ENABLED, frozen\","
+        "    \"enabled\": false,"
+        "    \"frozen\": true"
+        "  },"
+        "  \"trim\": { \"supported\": true },"
+        "  \"temperature\": { \"current\": 33 }"
+        "}";
+
+    guint warnings = 99;
+    GError *err = NULL;
+    g_assert_true (puls_smart_parser_validate_schema (ref_ata_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 0);
+
+    g_autoptr(PulsSmartData) data = puls_smart_parser_parse_json (ref_ata_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (data);
+
+    g_assert_cmpstr (puls_smart_data_get_standard (data), ==, "ACS-4 T13/BSR INCITS 529 revision 5");
+    g_assert_cmpstr (puls_smart_data_get_protocol_version (data), ==, "SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)");
+    g_assert_cmpstr (puls_smart_data_get_interface_type (data), ==, "SATA 6.0 Gb/s");
+    g_assert_cmpstr (puls_smart_data_get_transfer_mode (data), ==, "SATA/600 | SATA/600");
+    g_assert_true (puls_smart_data_get_smart_available (data));
+    g_assert_true (puls_smart_data_get_smart_enabled (data));
+    g_assert_true (puls_smart_data_get_supports_write_cache (data));
+    g_assert_cmpint (puls_smart_data_get_write_cache_state (data), ==, 1);
+    g_assert_true (puls_smart_data_get_supports_ncq (data));
+    g_assert_cmpint (puls_smart_data_get_ncq_queue_depth (data), ==, 32);
+    g_assert_true (puls_smart_data_get_ata_security_supported (data));
+    g_assert_false (puls_smart_data_get_ata_security_enabled (data));
+    g_assert_false (puls_smart_data_get_ata_security_locked (data));
+    g_assert_true (puls_smart_data_get_ata_security_frozen (data));
+    g_assert_cmpstr (puls_smart_data_get_ata_security_state_str (data), ==, "Supported, NOT ENABLED, frozen");
+
+    /* 2. Disabled SMART/write cache, locked security, and sata_version-only transport derivation */
+    const gchar *locked_ata_json =
+        "{"
+        "  \"device\": { \"name\": \"/dev/sdb\", \"protocol\": \"ATA\" },"
+        "  \"model_name\": \"WDC WD20EZBX\","
+        "  \"sata_version\": { \"string\": \"SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)\" },"
+        "  \"smart_support\": { \"available\": true, \"enabled\": false },"
+        "  \"smart_status\": { \"passed\": true },"
+        "  \"write_cache\": { \"enabled\": false },"
+        "  \"sata_ncq\": { \"queue_depth\": 32 },"
+        "  \"ata_security\": {"
+        "    \"string\": \"Supported, Enabled, Locked\""
+        "  }"
+        "}";
+
+    g_autoptr(PulsSmartData) locked_data = puls_smart_parser_parse_json (locked_ata_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (locked_data);
+
+    g_assert_cmpstr (puls_smart_data_get_standard (locked_data), ==, "SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)");
+    g_assert_cmpstr (puls_smart_data_get_protocol_version (locked_data), ==, "SATA 3.2, 6.0 Gb/s (current: 6.0 Gb/s)");
+    g_assert_cmpstr (puls_smart_data_get_interface_type (locked_data), ==, "SATA 6.0 Gb/s");
+    g_assert_cmpstr (puls_smart_data_get_transfer_mode (locked_data), ==, "SATA/600");
+    g_assert_true (puls_smart_data_get_smart_available (locked_data));
+    g_assert_false (puls_smart_data_get_smart_enabled (locked_data));
+    g_assert_false (puls_smart_data_get_supports_write_cache (locked_data));
+    g_assert_cmpint (puls_smart_data_get_write_cache_state (locked_data), ==, 0);
+    g_assert_true (puls_smart_data_get_supports_ncq (locked_data));
+    g_assert_cmpint (puls_smart_data_get_ncq_queue_depth (locked_data), ==, 32);
+    g_assert_true (puls_smart_data_get_ata_security_supported (locked_data));
+    g_assert_true (puls_smart_data_get_ata_security_enabled (locked_data));
+    g_assert_true (puls_smart_data_get_ata_security_locked (locked_data));
+    g_assert_false (puls_smart_data_get_ata_security_frozen (locked_data));
+    g_assert_cmpstr (puls_smart_data_get_ata_security_state_str (locked_data), ==, "Supported, Enabled, Locked");
+
+    /* 3. Bitmask-only ata_security state (word 128: 0x0F = supported|enabled|locked|frozen) */
+    const gchar *bits_only_json =
+        "{"
+        "  \"model_name\": \"SEC_BITS_TEST\","
+        "  \"ata_security\": { \"state\": 15 }"
+        "}";
+    g_autoptr(PulsSmartData) bits_data = puls_smart_parser_parse_json (bits_only_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (bits_data);
+    g_assert_true (puls_smart_data_get_ata_security_supported (bits_data));
+    g_assert_true (puls_smart_data_get_ata_security_enabled (bits_data));
+    g_assert_true (puls_smart_data_get_ata_security_locked (bits_data));
+    g_assert_true (puls_smart_data_get_ata_security_frozen (bits_data));
+    g_assert_cmpstr (puls_smart_data_get_ata_security_state_str (bits_data), ==, "Supported, Enabled, Locked, Frozen");
+
+    /* 4. Malformed ATA identification sub-objects are safely contained */
+    const gchar *bad_ata_json =
+        "{"
+        "  \"model_name\": \"BAD_ATA_SUBOBJS\","
+        "  \"smart_support\": \"invalid\","
+        "  \"write_cache\": 123,"
+        "  \"sata_ncq\": null,"
+        "  \"ata_security\": [1, 2]"
+        "}";
+    g_assert_true (puls_smart_parser_validate_schema (bad_ata_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 4);
+    g_autoptr(PulsSmartData) bad_data = puls_smart_parser_parse_json (bad_ata_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (bad_data);
+    g_assert_cmpstr (puls_smart_data_get_model_name (bad_data), ==, "BAD_ATA_SUBOBJS");
+    g_assert_cmpint (puls_smart_data_get_write_cache_state (bad_data), ==, -1);
+    g_assert_cmpint (puls_smart_data_get_ncq_queue_depth (bad_data), ==, -1);
+    g_assert_null (puls_smart_data_get_ata_security_state_str (bad_data));
+}
+
 int
 main (int argc, char **argv)
 {
@@ -641,6 +774,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/usb-bridge-resolver", test_parser_usb_bridge_resolver);
     g_test_add_func ("/parser/exit-status-bitmask", test_parser_exit_status_bitmask);
     g_test_add_func ("/parser/schema-validation-and-recovery", test_parser_schema_validation_and_recovery);
+    g_test_add_func ("/parser/ata-identification", test_parser_ata_identification);
 
     return g_test_run ();
 }
