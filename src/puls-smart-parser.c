@@ -171,6 +171,194 @@ sata_speed_to_mode (const gchar *speed_str)
     return speed_str;
 }
 
+static gboolean
+parse_hex_oui_string (const gchar *str, guint32 *out_oui)
+{
+    if (str == NULL || *str == '\0')
+        return FALSE;
+
+    const gchar *p = str;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+        p += 2;
+
+    gchar hex[7];
+    gsize n = 0;
+    for (; *p != '\0'; p++) {
+        if (*p == ':' || *p == '-' || *p == ' ')
+            continue;
+        if (!g_ascii_isxdigit (*p) || n >= 6)
+            return FALSE;
+        hex[n++] = *p;
+    }
+
+    if (n == 0)
+        return FALSE;
+    hex[n] = '\0';
+
+    gchar *endptr = NULL;
+    errno = 0;
+    guint64 val = g_ascii_strtoull (hex, &endptr, 16);
+    if (errno != 0 || endptr == hex || *endptr != '\0' || val > 0xFFFFFFULL)
+        return FALSE;
+
+    if (out_oui)
+        *out_oui = (guint32)val;
+    return TRUE;
+}
+
+static gdouble
+parse_power_watts_string (const gchar *str)
+{
+    if (str == NULL || *str == '\0')
+        return -1.0;
+
+    gchar *endptr = NULL;
+    errno = 0;
+    gdouble val = g_ascii_strtod (str, &endptr);
+    if (errno != 0 || endptr == str || val < 0.0)
+        return -1.0;
+
+    while (*endptr == ' ' || *endptr == '\t')
+        endptr++;
+
+    if (g_ascii_strncasecmp (endptr, "mW", 2) == 0)
+        return val / 1000.0;
+
+    return val;
+}
+
+static void
+parse_nvme_power_states (JsonObject    *root,
+                         PulsSmartData *data)
+{
+    JsonArray *ps_arr = json_object_get_array_safe (root, "nvme_power_states");
+    if (ps_arr == NULL)
+        return;
+
+    guint len = json_array_get_length (ps_arr);
+    for (guint i = 0; i < len && i < 64; i++) {
+        JsonObject *entry = json_array_get_object_safe (ps_arr, i);
+        if (entry == NULL)
+            continue;
+
+        PulsNvmePowerState ps = { 0 };
+        ps.max_power_watts = -1.0;
+
+        gint64 id = json_object_get_int_safe (entry, "id", (gint64)i);
+        if (id < 0 || id > 31)
+            continue;
+        ps.id = (guint8)id;
+
+        JsonObject *mp = json_object_get_object_safe (entry, "max_power");
+        if (mp == NULL)
+            mp = json_object_get_object_safe (entry, "operational_power");
+        if (mp != NULL) {
+            const gchar *mp_str = json_object_get_string_safe (mp, "string");
+            if (mp_str && *mp_str) {
+                ps.label = g_strdup (mp_str);
+                ps.max_power_watts = parse_power_watts_string (mp_str);
+            }
+            if (ps.max_power_watts < 0.0 && json_object_has_member (mp, "value")) {
+                JsonNode *vnode = json_object_get_member (mp, "value");
+                if (vnode != NULL && JSON_NODE_HOLDS_VALUE (vnode)) {
+                    GType vtype = json_node_get_value_type (vnode);
+                    gdouble raw = -1.0;
+                    if (vtype == G_TYPE_DOUBLE)
+                        raw = json_node_get_double (vnode);
+                    else if (vtype == G_TYPE_INT64 || vtype == G_TYPE_INT || vtype == G_TYPE_UINT64)
+                        raw = (gdouble)json_node_get_int (vnode);
+
+                    if (raw >= 0.0) {
+                        const gchar *units = json_object_get_string_safe (mp, "units");
+                        gint64 scale = json_object_get_int_safe (mp, "scale", -1);
+                        if (units != NULL && g_ascii_strcasecmp (units, "mW") == 0) {
+                            ps.max_power_watts = (scale == 0) ? (raw / 10000.0) : (raw / 1000.0);
+                        } else if (scale == 0) {
+                            ps.max_power_watts = raw * 0.0001;
+                        } else if (scale == 1) {
+                            ps.max_power_watts = raw * 0.01;
+                        } else {
+                            ps.max_power_watts = raw;
+                        }
+                    }
+                }
+            }
+        } else if (json_object_has_member (entry, "max_power")) {
+            const gchar *mp_str = json_object_get_string_safe (entry, "max_power");
+            if (mp_str && *mp_str) {
+                ps.label = g_strdup (mp_str);
+                ps.max_power_watts = parse_power_watts_string (mp_str);
+            }
+        }
+
+        if (ps.label == NULL && ps.max_power_watts >= 0.0)
+            ps.label = g_strdup_printf ("%.3f W", ps.max_power_watts);
+
+        gboolean non_op = FALSE;
+        if (!json_object_has_valid_boolean (entry, "is_non_operational", &non_op)) {
+            if (!json_object_has_valid_boolean (entry, "non_operational", &non_op))
+                (void)json_object_has_valid_boolean (entry, "non_op", &non_op);
+        }
+        ps.non_operational = non_op;
+
+        gint64 enlat = json_object_get_int_safe (entry, "entry_latency_us", -1);
+        if (enlat < 0)
+            enlat = json_object_get_int_safe (entry, "enlat", 0);
+        ps.entry_latency_us = (enlat > 0) ? (guint32)enlat : 0;
+
+        gint64 exlat = json_object_get_int_safe (entry, "exit_latency_us", -1);
+        if (exlat < 0)
+            exlat = json_object_get_int_safe (entry, "exlat", 0);
+        ps.exit_latency_us = (exlat > 0) ? (guint32)exlat : 0;
+
+        puls_smart_data_add_nvme_power_state (data, &ps);
+        g_free (ps.label);
+    }
+}
+
+static void
+parse_nvme_identification (JsonObject    *root,
+                           PulsSmartData *data)
+{
+    JsonObject *pci_vendor = json_object_get_object_safe (root, "nvme_pci_vendor");
+    if (pci_vendor != NULL) {
+        gint64 vid = json_object_get_int_safe (pci_vendor, "id", -1);
+        if (vid > 0 && vid <= 0xFFFF)
+            puls_smart_data_set_nvme_vendor_id (data, (guint16)vid);
+
+        gint64 svid = json_object_get_int_safe (pci_vendor, "subsystem_id", -1);
+        if (svid > 0 && svid <= 0xFFFF)
+            puls_smart_data_set_nvme_subsystem_vendor_id (data, (guint16)svid);
+    }
+
+    gint64 ctrl_id = json_object_get_int_safe (root, "nvme_controller_id", -1);
+    if (ctrl_id > 0 && ctrl_id <= 0xFFFF)
+        puls_smart_data_set_nvme_controller_id (data, (guint16)ctrl_id);
+
+    if (json_object_has_member (root, "nvme_ieee_oui_id")) {
+        gint64 oui_int = json_object_get_int_safe (root, "nvme_ieee_oui_id", -1);
+        if (oui_int >= 0 && oui_int <= 0xFFFFFF) {
+            puls_smart_data_set_nvme_ieee_oui_id (data, (guint32)oui_int);
+        } else {
+            const gchar *oui_str = json_object_get_string_safe (root, "nvme_ieee_oui_id");
+            guint32 parsed_oui = 0;
+            if (parse_hex_oui_string (oui_str, &parsed_oui))
+                puls_smart_data_set_nvme_ieee_oui_id (data, parsed_oui);
+        }
+    }
+
+    gint64 n_ns = json_object_get_int_safe (root, "nvme_number_of_namespaces", -1);
+    if (n_ns > 0 && n_ns <= G_MAXUINT32) {
+        puls_smart_data_set_nvme_num_namespaces (data, (guint32)n_ns);
+    } else {
+        JsonArray *ns_arr = json_object_get_array_safe (root, "nvme_namespaces");
+        if (ns_arr != NULL && json_array_get_length (ns_arr) > 0)
+            puls_smart_data_set_nvme_num_namespaces (data, json_array_get_length (ns_arr));
+    }
+
+    parse_nvme_power_states (root, data);
+}
+
 static void
 parse_ata_security (JsonObject    *root,
                     PulsSmartData *data)
@@ -309,8 +497,11 @@ parse_device_info (JsonObject    *root,
     if (nvme_v != NULL) {
         const gchar *v_str = json_object_get_string_safe (nvme_v, "string");
         if (v_str && *v_str) {
-            g_autofree gchar *fmt = g_strdup_printf ("NVMe %s", v_str);
+            g_autofree gchar *fmt = g_str_has_prefix (v_str, "NVMe")
+                                    ? g_strdup (v_str)
+                                    : g_strdup_printf ("NVMe %s", v_str);
             puls_smart_data_set_standard (data, fmt);
+            puls_smart_data_set_protocol_version (data, fmt);
         }
     }
 
@@ -454,6 +645,7 @@ parse_device_info (JsonObject    *root,
     }
 
     parse_ata_security (root, data);
+    parse_nvme_identification (root, data);
 }
 
 static void
@@ -753,6 +945,7 @@ count_schema_anomalies (JsonObject *root)
         "ata_security",
         "ata_smart_attributes",
         "power_on_time",
+        "nvme_pci_vendor",
         "nvme_smart_health_information_log",
         "current_testing",
         "ata_smart_error_log",
@@ -792,6 +985,19 @@ count_schema_anomalies (JsonObject *root)
     if (json_object_has_member (root, "temperature") &&
         json_object_get_object_safe (root, "temperature") == NULL) {
         warnings++;
+    }
+
+    if (json_object_has_member (root, "nvme_power_states")) {
+        JsonArray *ps_arr = json_object_get_array_safe (root, "nvme_power_states");
+        if (ps_arr == NULL) {
+            warnings++;
+        } else {
+            guint len = json_array_get_length (ps_arr);
+            for (guint i = 0; i < len; i++) {
+                if (json_array_get_object_safe (ps_arr, i) == NULL)
+                    warnings++;
+            }
+        }
     }
 
     return warnings;

@@ -161,6 +161,18 @@ typedef struct {
     guint64  error_log_entries;
 } PulsNvmeHealth;
 
+typedef struct {
+    guint8   id;
+    gdouble  max_power_watts;    /* -1.0 if unknown */
+    gboolean non_operational;
+    guint32  entry_latency_us;
+    guint32  exit_latency_us;
+    gchar   *label;              /* formatted max power string e.g. "8.49 W" */
+} PulsNvmePowerState;
+
+PulsNvmePowerState *puls_nvme_power_state_copy (const PulsNvmePowerState *ps);
+void                puls_nvme_power_state_free (PulsNvmePowerState *ps);
+
 PulsNvmeHealth *puls_nvme_health_copy (const PulsNvmeHealth *health);
 void            puls_nvme_health_free (PulsNvmeHealth *health);
 
@@ -176,6 +188,15 @@ const gchar     *puls_smart_data_get_scsi_generic_path (PulsSmartData *self);
 guint32          puls_smart_data_get_nvme_nsid         (PulsSmartData *self);
 const gchar     *puls_smart_data_get_nvme_subsys_nqn (PulsSmartData *self);
 const gchar     *puls_smart_data_get_nvme_wwid         (PulsSmartData *self);
+guint16          puls_smart_data_get_nvme_vendor_id           (PulsSmartData *self);
+guint16          puls_smart_data_get_nvme_subsystem_vendor_id (PulsSmartData *self);
+guint16          puls_smart_data_get_nvme_controller_id       (PulsSmartData *self);
+guint32          puls_smart_data_get_nvme_ieee_oui_id         (PulsSmartData *self);
+guint32          puls_smart_data_get_nvme_num_namespaces      (PulsSmartData *self);
+GArray          *puls_smart_data_get_nvme_power_states        (PulsSmartData *self);
+void             puls_smart_data_add_nvme_power_state         (PulsSmartData            *self,
+                                                               const PulsNvmePowerState *ps);
+void             puls_smart_data_clear_nvme_power_states      (PulsSmartData *self);
 const gchar     *puls_smart_data_get_raid_array_path   (PulsSmartData *self);
 const gchar     *puls_smart_data_get_raid_level        (PulsSmartData *self);
 const gchar     *puls_smart_data_get_raid_member_status (PulsSmartData *self);
@@ -197,6 +218,11 @@ void puls_smart_data_set_scsi_generic_path (PulsSmartData *self, const gchar *va
 void puls_smart_data_set_nvme_nsid         (PulsSmartData *self, guint32 nsid);
 void puls_smart_data_set_nvme_subsys_nqn (PulsSmartData *self, const gchar *val);
 void puls_smart_data_set_nvme_wwid         (PulsSmartData *self, const gchar *val);
+void puls_smart_data_set_nvme_vendor_id           (PulsSmartData *self, guint16 vid);
+void puls_smart_data_set_nvme_subsystem_vendor_id (PulsSmartData *self, guint16 svid);
+void puls_smart_data_set_nvme_controller_id       (PulsSmartData *self, guint16 cid);
+void puls_smart_data_set_nvme_ieee_oui_id         (PulsSmartData *self, guint32 oui);
+void puls_smart_data_set_nvme_num_namespaces      (PulsSmartData *self, guint32 count);
 void puls_smart_data_set_raid_array_path   (PulsSmartData *self, const gchar *val);
 void puls_smart_data_set_raid_level        (PulsSmartData *self, const gchar *val);
 void puls_smart_data_set_raid_member_status (PulsSmartData *self, const gchar *val);

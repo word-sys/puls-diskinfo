@@ -759,6 +759,120 @@ test_parser_ata_identification (void)
     g_assert_null (puls_smart_data_get_ata_security_state_str (bad_data));
 }
 
+static void
+test_parser_nvme_identification (void)
+{
+    /* 1. Full reference NVMe 1.4 controller specification payload */
+    const gchar *nvme14_json =
+        "{"
+        "  \"json_format_version\": [1, 0],"
+        "  \"smartctl\": { \"version\": [7, 3], \"exit_status\": 0 },"
+        "  \"device\": { \"name\": \"/dev/nvme0\", \"type\": \"nvme\", \"protocol\": \"NVMe\" },"
+        "  \"model_name\": \"Samsung SSD 980 PRO 1TB\","
+        "  \"serial_number\": \"S5GXNF0R123456K\","
+        "  \"firmware_version\": \"5B2QGXA7\","
+        "  \"nvme_version\": { \"string\": \"1.4\", \"value\": 66560 },"
+        "  \"nvme_pci_vendor\": { \"id\": 5197, \"subsystem_id\": 5197 },"
+        "  \"nvme_controller_id\": 5,"
+        "  \"nvme_ieee_oui_id\": 9528,"
+        "  \"nvme_number_of_namespaces\": 1,"
+        "  \"nvme_power_states\": ["
+        "    { \"id\": 0, \"max_power\": { \"value\": 849, \"scale\": 1, \"units\": \"W\", \"string\": \"8.49 W\" }, \"is_non_operational\": false, \"entry_latency_us\": 0, \"exit_latency_us\": 0 },"
+        "    { \"id\": 1, \"max_power\": { \"value\": 448, \"scale\": 1, \"units\": \"W\", \"string\": \"4.48 W\" }, \"is_non_operational\": false, \"entry_latency_us\": 0, \"exit_latency_us\": 0 },"
+        "    { \"id\": 2, \"max_power\": { \"value\": 318, \"scale\": 1, \"units\": \"W\", \"string\": \"3.18 W\" }, \"is_non_operational\": false, \"entry_latency_us\": 0, \"exit_latency_us\": 0 },"
+        "    { \"id\": 3, \"max_power\": { \"value\": 50, \"scale\": 0, \"units\": \"mW\", \"string\": \"0.050 W\" }, \"is_non_operational\": true, \"entry_latency_us\": 200, \"exit_latency_us\": 1000 },"
+        "    { \"id\": 4, \"max_power\": { \"value\": 5, \"scale\": 0, \"units\": \"mW\", \"string\": \"0.005 W\" }, \"is_non_operational\": true, \"entry_latency_us\": 2000, \"exit_latency_us\": 5000 }"
+        "  ],"
+        "  \"smart_status\": { \"passed\": true }"
+        "}";
+
+    guint warnings = 99;
+    GError *err = NULL;
+    g_assert_true (puls_smart_parser_validate_schema (nvme14_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 0);
+
+    g_autoptr(PulsSmartData) data = puls_smart_parser_parse_json (nvme14_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (data);
+
+    g_assert_cmpstr (puls_smart_data_get_standard (data), ==, "NVMe 1.4");
+    g_assert_cmpstr (puls_smart_data_get_protocol_version (data), ==, "NVMe 1.4");
+    g_assert_cmpuint (puls_smart_data_get_nvme_vendor_id (data), ==, 0x144D);
+    g_assert_cmpuint (puls_smart_data_get_nvme_subsystem_vendor_id (data), ==, 0x144D);
+    g_assert_cmpuint (puls_smart_data_get_nvme_controller_id (data), ==, 5);
+    g_assert_cmpuint (puls_smart_data_get_nvme_ieee_oui_id (data), ==, 0x002538);
+    g_assert_cmpuint (puls_smart_data_get_nvme_num_namespaces (data), ==, 1);
+
+    GArray *pstates = puls_smart_data_get_nvme_power_states (data);
+    g_assert_nonnull (pstates);
+    g_assert_cmpuint (pstates->len, ==, 5);
+
+    PulsNvmePowerState *ps0 = &g_array_index (pstates, PulsNvmePowerState, 0);
+    g_assert_cmpuint (ps0->id, ==, 0);
+    g_assert_cmpfloat_with_epsilon (ps0->max_power_watts, 8.49, 0.001);
+    g_assert_false (ps0->non_operational);
+    g_assert_cmpstr (ps0->label, ==, "8.49 W");
+
+    PulsNvmePowerState *ps3 = &g_array_index (pstates, PulsNvmePowerState, 3);
+    g_assert_cmpuint (ps3->id, ==, 3);
+    g_assert_cmpfloat_with_epsilon (ps3->max_power_watts, 0.050, 0.001);
+    g_assert_true (ps3->non_operational);
+    g_assert_cmpuint (ps3->entry_latency_us, ==, 200);
+    g_assert_cmpuint (ps3->exit_latency_us, ==, 1000);
+
+    /* 2. NVMe 2.0 with hex string OUI, nvme_namespaces array fallback, and enlat/exlat aliases */
+    const gchar *nvme20_json =
+        "{"
+        "  \"model_name\": \"WD_BLACK SN850X\","
+        "  \"nvme_version\": { \"string\": \"NVMe 2.0\" },"
+        "  \"nvme_pci_vendor\": { \"id\": 5559, \"subsystem_id\": 5559 },"
+        "  \"nvme_ieee_oui_id\": \"00:1b:44\","
+        "  \"nvme_namespaces\": [{ \"id\": 1 }, { \"id\": 2 }],"
+        "  \"nvme_power_states\": ["
+        "    { \"id\": 0, \"max_power\": { \"value\": 650, \"scale\": 1 }, \"non_operational\": false, \"enlat\": 10, \"exlat\": 20 },"
+        "    { \"id\": 1, \"max_power\": { \"value\": 50, \"units\": \"mW\" }, \"non_op\": true, \"enlat\": 500, \"exlat\": 1500 }"
+        "  ]"
+        "}";
+
+    g_autoptr(PulsSmartData) data20 = puls_smart_parser_parse_json (nvme20_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (data20);
+    g_assert_cmpstr (puls_smart_data_get_standard (data20), ==, "NVMe 2.0");
+    g_assert_cmpstr (puls_smart_data_get_protocol_version (data20), ==, "NVMe 2.0");
+    g_assert_cmpuint (puls_smart_data_get_nvme_ieee_oui_id (data20), ==, 0x001B44);
+    g_assert_cmpuint (puls_smart_data_get_nvme_num_namespaces (data20), ==, 2);
+
+    GArray *ps20 = puls_smart_data_get_nvme_power_states (data20);
+    g_assert_cmpuint (ps20->len, ==, 2);
+    g_assert_cmpfloat_with_epsilon (g_array_index (ps20, PulsNvmePowerState, 0).max_power_watts, 6.50, 0.001);
+    g_assert_cmpuint (g_array_index (ps20, PulsNvmePowerState, 0).entry_latency_us, ==, 10);
+    g_assert_cmpuint (g_array_index (ps20, PulsNvmePowerState, 0).exit_latency_us, ==, 20);
+    g_assert_cmpfloat_with_epsilon (g_array_index (ps20, PulsNvmePowerState, 1).max_power_watts, 0.050, 0.001);
+    g_assert_true (g_array_index (ps20, PulsNvmePowerState, 1).non_operational);
+
+    /* 3. Schema containment on malformed NVMe vendor and power state entries */
+    const gchar *bad_nvme_json =
+        "{"
+        "  \"model_name\": \"BAD_NVME_SUBOBJS\","
+        "  \"nvme_pci_vendor\": \"bad\","
+        "  \"nvme_ieee_oui_id\": \"not-hex\","
+        "  \"nvme_power_states\": [ null, 42, { \"id\": 2, \"max_power\": \"3.5 W\" } ]"
+        "}";
+    g_assert_true (puls_smart_parser_validate_schema (bad_nvme_json, &warnings, &err));
+    g_assert_no_error (err);
+    g_assert_cmpuint (warnings, ==, 3);
+    g_autoptr(PulsSmartData) bad = puls_smart_parser_parse_json (bad_nvme_json, &err);
+    g_assert_no_error (err);
+    g_assert_nonnull (bad);
+    g_assert_cmpuint (puls_smart_data_get_nvme_vendor_id (bad), ==, 0);
+    g_assert_cmpuint (puls_smart_data_get_nvme_ieee_oui_id (bad), ==, 0);
+    g_assert_cmpuint (puls_smart_data_get_nvme_power_states (bad)->len, ==, 1);
+    g_assert_cmpfloat_with_epsilon (
+        g_array_index (puls_smart_data_get_nvme_power_states (bad), PulsNvmePowerState, 0).max_power_watts,
+        3.5, 0.001);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -775,6 +889,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/exit-status-bitmask", test_parser_exit_status_bitmask);
     g_test_add_func ("/parser/schema-validation-and-recovery", test_parser_schema_validation_and_recovery);
     g_test_add_func ("/parser/ata-identification", test_parser_ata_identification);
+    g_test_add_func ("/parser/nvme-identification", test_parser_nvme_identification);
 
     return g_test_run ();
 }

@@ -67,6 +67,26 @@ puls_nvme_health_free (PulsNvmeHealth *health)
     g_free (health);
 }
 
+PulsNvmePowerState *
+puls_nvme_power_state_copy (const PulsNvmePowerState *ps)
+{
+    g_return_val_if_fail (ps != NULL, NULL);
+
+    PulsNvmePowerState *copy = g_new0 (PulsNvmePowerState, 1);
+    *copy = *ps;
+    copy->label = g_strdup (ps->label);
+    return copy;
+}
+
+void
+puls_nvme_power_state_free (PulsNvmePowerState *ps)
+{
+    if (ps == NULL)
+        return;
+    g_free (ps->label);
+    g_free (ps);
+}
+
 PulsThermalSensor *
 puls_thermal_sensor_new (const gchar *name, gint temperature, gint warning_temp, gint critical_temp)
 {
@@ -178,6 +198,12 @@ struct _PulsSmartData {
     guint32            nvme_nsid;
     gchar             *nvme_subsys_nqn;
     gchar             *nvme_wwid;
+    guint16            nvme_vendor_id;
+    guint16            nvme_subsystem_vendor_id;
+    guint16            nvme_controller_id;
+    guint32            nvme_ieee_oui_id;
+    guint32            nvme_num_namespaces;
+    GArray            *nvme_power_states;
     gchar             *raid_array_path;
     gchar             *raid_level;
     gchar             *raid_member_status;
@@ -235,6 +261,14 @@ puls_smart_data_finalize (GObject *object)
     g_free (self->scsi_generic_path);
     g_free (self->nvme_subsys_nqn);
     g_free (self->nvme_wwid);
+    if (self->nvme_power_states) {
+        for (guint i = 0; i < self->nvme_power_states->len; i++) {
+            PulsNvmePowerState *ps = &g_array_index (self->nvme_power_states,
+                                                     PulsNvmePowerState, i);
+            g_free (ps->label);
+        }
+        g_array_free (self->nvme_power_states, TRUE);
+    }
     g_free (self->raid_array_path);
     g_free (self->raid_level);
     g_free (self->raid_member_status);
@@ -321,6 +355,12 @@ puls_smart_data_init (PulsSmartData *self)
     self->nvme_nsid                = 0;
     self->nvme_subsys_nqn          = NULL;
     self->nvme_wwid                = NULL;
+    self->nvme_vendor_id           = 0;
+    self->nvme_subsystem_vendor_id = 0;
+    self->nvme_controller_id       = 0;
+    self->nvme_ieee_oui_id         = 0;
+    self->nvme_num_namespaces      = 0;
+    self->nvme_power_states        = g_array_new (FALSE, TRUE, sizeof (PulsNvmePowerState));
     self->raid_array_path          = NULL;
     self->raid_level               = NULL;
     self->raid_member_status       = NULL;
@@ -1508,6 +1548,111 @@ puls_smart_data_set_smartctl_exit_status (PulsSmartData *self,
 {
     g_return_if_fail (PULS_IS_SMART_DATA (self));
     self->smartctl_exit_status = (exit_status < 0) ? -1 : (exit_status & 0xFF);
+}
+
+guint16
+puls_smart_data_get_nvme_vendor_id (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->nvme_vendor_id;
+}
+
+void
+puls_smart_data_set_nvme_vendor_id (PulsSmartData *self, guint16 vid)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->nvme_vendor_id = vid;
+}
+
+guint16
+puls_smart_data_get_nvme_subsystem_vendor_id (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->nvme_subsystem_vendor_id;
+}
+
+void
+puls_smart_data_set_nvme_subsystem_vendor_id (PulsSmartData *self, guint16 svid)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->nvme_subsystem_vendor_id = svid;
+}
+
+guint16
+puls_smart_data_get_nvme_controller_id (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->nvme_controller_id;
+}
+
+void
+puls_smart_data_set_nvme_controller_id (PulsSmartData *self, guint16 cid)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->nvme_controller_id = cid;
+}
+
+guint32
+puls_smart_data_get_nvme_ieee_oui_id (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->nvme_ieee_oui_id;
+}
+
+void
+puls_smart_data_set_nvme_ieee_oui_id (PulsSmartData *self, guint32 oui)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->nvme_ieee_oui_id = oui & 0xFFFFFFu;
+}
+
+guint32
+puls_smart_data_get_nvme_num_namespaces (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), 0);
+    return self->nvme_num_namespaces;
+}
+
+void
+puls_smart_data_set_nvme_num_namespaces (PulsSmartData *self, guint32 count)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    self->nvme_num_namespaces = count;
+}
+
+GArray *
+puls_smart_data_get_nvme_power_states (PulsSmartData *self)
+{
+    g_return_val_if_fail (PULS_IS_SMART_DATA (self), NULL);
+    return self->nvme_power_states;
+}
+
+void
+puls_smart_data_add_nvme_power_state (PulsSmartData            *self,
+                                      const PulsNvmePowerState *ps)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+    g_return_if_fail (ps != NULL);
+
+    PulsNvmePowerState copy = *ps;
+    copy.label = g_strdup (ps->label);
+    g_array_append_val (self->nvme_power_states, copy);
+}
+
+void
+puls_smart_data_clear_nvme_power_states (PulsSmartData *self)
+{
+    g_return_if_fail (PULS_IS_SMART_DATA (self));
+
+    if (self->nvme_power_states == NULL)
+        return;
+
+    for (guint i = 0; i < self->nvme_power_states->len; i++) {
+        PulsNvmePowerState *ps = &g_array_index (self->nvme_power_states,
+                                                 PulsNvmePowerState, i);
+        g_free (ps->label);
+    }
+    g_array_set_size (self->nvme_power_states, 0);
 }
 
 const gchar *

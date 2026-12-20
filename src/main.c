@@ -122,6 +122,58 @@ run_headless_scan (gboolean json_output)
                 json_builder_set_member_name (builder, "nvme_wwid");
                 json_builder_add_string_value (builder, wwid);
             }
+            guint16 nvme_vid = puls_smart_data_get_nvme_vendor_id (data);
+            if (nvme_vid > 0) {
+                json_builder_set_member_name (builder, "nvme_vendor_id");
+                json_builder_add_int_value (builder, (gint64)nvme_vid);
+            }
+            guint16 nvme_svid = puls_smart_data_get_nvme_subsystem_vendor_id (data);
+            if (nvme_svid > 0) {
+                json_builder_set_member_name (builder, "nvme_subsystem_vendor_id");
+                json_builder_add_int_value (builder, (gint64)nvme_svid);
+            }
+            guint16 nvme_cid = puls_smart_data_get_nvme_controller_id (data);
+            if (nvme_cid > 0) {
+                json_builder_set_member_name (builder, "nvme_controller_id");
+                json_builder_add_int_value (builder, (gint64)nvme_cid);
+            }
+            guint32 nvme_oui = puls_smart_data_get_nvme_ieee_oui_id (data);
+            if (nvme_oui > 0) {
+                g_autofree gchar *oui_str = g_strdup_printf ("%02X:%02X:%02X",
+                                                             (nvme_oui >> 16) & 0xFF,
+                                                             (nvme_oui >> 8) & 0xFF,
+                                                             nvme_oui & 0xFF);
+                json_builder_set_member_name (builder, "nvme_ieee_oui");
+                json_builder_add_string_value (builder, oui_str);
+            }
+            guint32 nvme_nns = puls_smart_data_get_nvme_num_namespaces (data);
+            if (nvme_nns > 0) {
+                json_builder_set_member_name (builder, "nvme_num_namespaces");
+                json_builder_add_int_value (builder, (gint64)nvme_nns);
+            }
+            GArray *nvme_ps = puls_smart_data_get_nvme_power_states (data);
+            if (nvme_ps != NULL && nvme_ps->len > 0) {
+                json_builder_set_member_name (builder, "nvme_power_states");
+                json_builder_begin_array (builder);
+                for (guint i = 0; i < nvme_ps->len; i++) {
+                    PulsNvmePowerState *ps = &g_array_index (nvme_ps, PulsNvmePowerState, i);
+                    json_builder_begin_object (builder);
+                    json_builder_set_member_name (builder, "id");
+                    json_builder_add_int_value (builder, (gint64)ps->id);
+                    if (ps->max_power_watts >= 0.0) {
+                        json_builder_set_member_name (builder, "max_power_watts");
+                        json_builder_add_double_value (builder, ps->max_power_watts);
+                    }
+                    json_builder_set_member_name (builder, "non_operational");
+                    json_builder_add_boolean_value (builder, ps->non_operational);
+                    json_builder_set_member_name (builder, "entry_latency_us");
+                    json_builder_add_int_value (builder, (gint64)ps->entry_latency_us);
+                    json_builder_set_member_name (builder, "exit_latency_us");
+                    json_builder_add_int_value (builder, (gint64)ps->exit_latency_us);
+                    json_builder_end_object (builder);
+                }
+                json_builder_end_array (builder);
+            }
             json_builder_set_member_name (builder, "model");
             json_builder_add_string_value (builder, puls_smart_data_get_model_name (data) ? puls_smart_data_get_model_name (data) : "Unknown");
             json_builder_set_member_name (builder, "serial");
@@ -277,6 +329,20 @@ run_headless_scan (gboolean json_output)
         const gchar *wwid = puls_smart_data_get_nvme_wwid (data);
         if (wwid != NULL)
             g_print ("  NVMe WWID:     %s\n", wwid);
+        guint16 nvme_vid = puls_smart_data_get_nvme_vendor_id (data);
+        guint32 nvme_oui = puls_smart_data_get_nvme_ieee_oui_id (data);
+        guint32 nvme_nns = puls_smart_data_get_nvme_num_namespaces (data);
+        if (nvme_vid > 0 || nvme_oui > 0 || nvme_nns > 0) {
+            g_print ("  NVMe Specs:    VID=0x%04X, OUI=%02X:%02X:%02X, Namespaces=%u\n",
+                     nvme_vid,
+                     (nvme_oui >> 16) & 0xFF,
+                     (nvme_oui >> 8) & 0xFF,
+                     nvme_oui & 0xFF,
+                     nvme_nns);
+        }
+        GArray *nvme_ps = puls_smart_data_get_nvme_power_states (data);
+        if (nvme_ps != NULL && nvme_ps->len > 0)
+            g_print ("  Power States:  %u profiles\n", nvme_ps->len);
         g_print ("  Model:         %s\n", puls_smart_data_get_model_name (data) ? puls_smart_data_get_model_name (data) : "Unknown");
         g_print ("  Serial:        %s\n", puls_smart_data_get_serial_number (data) ? puls_smart_data_get_serial_number (data) : "Unknown");
         g_print ("  Firmware:      %s\n", puls_smart_data_get_firmware_version (data) ? puls_smart_data_get_firmware_version (data) : "Unknown");
