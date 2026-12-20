@@ -1064,6 +1064,64 @@ test_parser_power_on_normalization (void)
     g_assert_cmpuint (puls_smart_data_get_power_cycle_count (ata), ==, 755);
 }
 
+static void
+test_parser_total_bytes_normalizer (void)
+{
+    /* 1. Exact NVMe Data Units conversion: 1,000,000 Data Units = 512 GB (512,000,000,000 B) */
+    g_assert_cmpuint (puls_smart_nvme_data_units_to_bytes (1000000ULL), ==, 512000000000ULL);
+    g_assert_cmpuint (puls_smart_nvme_data_units_to_bytes (0ULL), ==, 0ULL);
+    g_assert_cmpuint (puls_smart_nvme_data_units_to_bytes (G_MAXUINT64), ==, G_MAXUINT64);
+
+    GError *err = NULL;
+    const gchar *nvme_1m_json =
+        "{"
+        "  \"model_name\": \"NVME_1M_DU\","
+        "  \"nvme_smart_health_information_log\": {"
+        "    \"data_units_written\": 1000000,"
+        "    \"data_units_read\": 2000000,"
+        "    \"available_spare\": 100,"
+        "    \"available_spare_threshold\": 10"
+        "  }"
+        "}";
+    g_autoptr(PulsSmartData) nvme = puls_smart_parser_parse_json (nvme_1m_json, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_written (nvme), ==, 512000000000ULL);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_read (nvme), ==, 1024000000000ULL);
+
+    /* 2. ATA fixture LBA 241/242 conversion (Crucial MX500: 45.2 TB written, 38.1 TB read) */
+    g_autofree gchar *sata_json = load_fixture ("sata-crucial-mx500.json");
+    g_autoptr(PulsSmartData) sata = puls_smart_parser_parse_json (sata_json, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_written (sata), ==, 88281250000ULL * 512ULL);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_read (sata), ==, 74414062500ULL * 512ULL);
+
+    /* 3. Vendor-specific ATA units & overflow saturation */
+    g_assert_cmpuint (puls_smart_ata_lbas_to_bytes (10, 512, "Host_Writes_32MiB", NULL, PULS_DATA_UNIT_LBA_512),
+                      ==, 10ULL * 32ULL * 1024ULL * 1024ULL);
+    g_assert_cmpuint (puls_smart_ata_lbas_to_bytes (5, 512, "Host_Writes_GiB", NULL, PULS_DATA_UNIT_LBA_512),
+                      ==, 5ULL * 1024ULL * 1024ULL * 1024ULL);
+    g_assert_cmpuint (puls_smart_ata_lbas_to_bytes (100, 4096, "Total_LBAs_Written", NULL, PULS_DATA_UNIT_LBA_512),
+                      ==, 409600ULL);
+    g_assert_cmpuint (puls_smart_ata_lbas_to_bytes (G_MAXUINT64, 512, "Total_LBAs_Written", NULL, PULS_DATA_UNIT_LBA_512),
+                      ==, G_MAXUINT64);
+
+    /* 4. SCSI gigabytes_processed read/write totals */
+    const gchar *scsi_gb_json =
+        "{"
+        "  \"device\": { \"protocol\": \"SCSI\" },"
+        "  \"vendor\": \"SEAGATE\","
+        "  \"product\": \"SAS_ENT\","
+        "  \"scsi_error_counter_log\": {"
+        "    \"read\": { \"gigabytes_processed\": \"12450.5\" },"
+        "    \"write\": { \"gigabytes_processed\": \"9812.3\" }"
+        "  }"
+        "}";
+    g_autoptr(PulsSmartData) scsi = puls_smart_parser_parse_json (scsi_gb_json, &err);
+    g_assert_no_error (err);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_read (scsi), ==, 12450500000000ULL);
+    g_assert_cmpuint (puls_smart_data_get_total_bytes_written (scsi), ==, 9812300000000ULL);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1083,6 +1141,7 @@ main (int argc, char **argv)
     g_test_add_func ("/parser/nvme-identification", test_parser_nvme_identification);
     g_test_add_func ("/parser/scsi-sas-identification", test_parser_scsi_sas_identification);
     g_test_add_func ("/parser/power-on-normalization", test_parser_power_on_normalization);
+    g_test_add_func ("/parser/total-bytes-normalizer", test_parser_total_bytes_normalizer);
 
     return g_test_run ();
 }

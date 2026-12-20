@@ -83,6 +83,26 @@ guint64              puls_smart_normalize_power_on_hours (guint64               
 guint64              puls_smart_normalize_power_cycles   (guint64                  raw_value,
                                                           const gchar             *raw_string);
 
+#define PULS_NVME_DATA_UNIT_BYTES 512000ULL
+
+typedef enum {
+    PULS_DATA_UNIT_LBA_512 = 0,
+    PULS_DATA_UNIT_NVME_DU,
+    PULS_DATA_UNIT_32MIB,
+    PULS_DATA_UNIT_GIB,
+    PULS_DATA_UNIT_MIB,
+    PULS_DATA_UNIT_GB,
+} PulsDataUnit;
+
+PulsDataUnit         puls_smart_detect_data_unit          (const gchar             *attr_name,
+                                                           const gchar             *raw_string);
+guint64              puls_smart_nvme_data_units_to_bytes  (guint64                  data_units);
+guint64              puls_smart_ata_lbas_to_bytes         (guint64                  raw_value,
+                                                           guint32                  sector_size,
+                                                           const gchar             *attr_name,
+                                                           const gchar             *raw_string,
+                                                           PulsDataUnit             explicit_unit);
+
 const gchar         *puls_smart_device_type_to_flag      (PulsSmartDeviceType      dev_type);
 PulsSmartDeviceType  puls_smart_device_type_from_usb_ids (const gchar             *vid,
                                                           const gchar             *pid,

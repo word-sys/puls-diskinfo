@@ -975,6 +975,111 @@ parse_power_on_stats (JsonObject    *root,
 }
 
 static guint64
+mul_u64_sat (guint64 a, guint64 b)
+{
+    if (a == 0 || b == 0)
+        return 0;
+    if (a > G_MAXUINT64 / b)
+        return G_MAXUINT64;
+    return a * b;
+}
+
+/**
+ * puls_smart_detect_data_unit:
+ * @attr_name: (nullable): ATA attribute name (e.g. `"Host_Writes_32MiB"`).
+ * @raw_string: (nullable): Formatted `raw.string` from `smartctl`.
+ *
+ * Detects the unit scaling for ATA lifetime read/write attributes (ID 241/242).
+ *
+ * Returns: Detected #PulsDataUnit (defaults to %PULS_DATA_UNIT_LBA_512).
+ */
+PulsDataUnit
+puls_smart_detect_data_unit (const gchar *attr_name,
+                             const gchar *raw_string)
+{
+    if (attr_name != NULL && *attr_name != '\0') {
+        g_autofree gchar *lower = g_ascii_strdown (attr_name, -1);
+        if (strstr (lower, "32mib") != NULL || strstr (lower, "32mb") != NULL)
+            return PULS_DATA_UNIT_32MIB;
+        if (strstr (lower, "gib") != NULL)
+            return PULS_DATA_UNIT_GIB;
+        if (strstr (lower, "mib") != NULL)
+            return PULS_DATA_UNIT_MIB;
+        if (strstr (lower, "_gb") != NULL || strstr (lower, " gb") != NULL)
+            return PULS_DATA_UNIT_GB;
+    }
+
+    if (raw_string != NULL && *raw_string != '\0') {
+        g_autofree gchar *lower = g_ascii_strdown (raw_string, -1);
+        if (strstr (lower, "32mib") != NULL)
+            return PULS_DATA_UNIT_32MIB;
+        if (strstr (lower, "gib") != NULL)
+            return PULS_DATA_UNIT_GIB;
+        if (strstr (lower, "mib") != NULL)
+            return PULS_DATA_UNIT_MIB;
+    }
+
+    return PULS_DATA_UNIT_LBA_512;
+}
+
+/**
+ * puls_smart_nvme_data_units_to_bytes:
+ * @data_units: NVMe SMART log `data_units_read` or `data_units_written` count.
+ *
+ * Converts NVMe 1,000 * 512-byte Data Units into bytes with overflow saturation.
+ * For example, `1,000,000` Data Units = `512,000,000,000` bytes (512 GB SI).
+ *
+ * Returns: Total bytes (saturated at %G_MAXUINT64).
+ */
+guint64
+puls_smart_nvme_data_units_to_bytes (guint64 data_units)
+{
+    return mul_u64_sat (data_units, PULS_NVME_DATA_UNIT_BYTES);
+}
+
+/**
+ * puls_smart_ata_lbas_to_bytes:
+ * @raw_value: Raw ATA attribute value (ID 241 / ID 242).
+ * @sector_size: Sector size in bytes when using LBA units (`0` defaults to `512`).
+ * @attr_name: (nullable): Attribute name hint for vendor-specific units.
+ * @raw_string: (nullable): Attribute `raw.string` hint.
+ * @explicit_unit: Explicit #PulsDataUnit, or %PULS_DATA_UNIT_LBA_512 to auto-detect.
+ *
+ * Converts ATA lifetime read/write counters into bytes with overflow saturation.
+ *
+ * Returns: Total bytes (saturated at %G_MAXUINT64).
+ */
+guint64
+puls_smart_ata_lbas_to_bytes (guint64      raw_value,
+                              guint32      sector_size,
+                              const gchar *attr_name,
+                              const gchar *raw_string,
+                              PulsDataUnit explicit_unit)
+{
+    PulsDataUnit unit = explicit_unit;
+    if (unit == PULS_DATA_UNIT_LBA_512)
+        unit = puls_smart_detect_data_unit (attr_name, raw_string);
+
+    switch (unit) {
+    case PULS_DATA_UNIT_NVME_DU:
+        return puls_smart_nvme_data_units_to_bytes (raw_value);
+    case PULS_DATA_UNIT_32MIB:
+        return mul_u64_sat (raw_value, 32ULL * 1024ULL * 1024ULL);
+    case PULS_DATA_UNIT_GIB:
+        return mul_u64_sat (raw_value, 1024ULL * 1024ULL * 1024ULL);
+    case PULS_DATA_UNIT_MIB:
+        return mul_u64_sat (raw_value, 1024ULL * 1024ULL);
+    case PULS_DATA_UNIT_GB:
+        return mul_u64_sat (raw_value, 1000ULL * 1000ULL * 1000ULL);
+    case PULS_DATA_UNIT_LBA_512:
+    default: {
+        guint64 sec = (sector_size > 0) ? (guint64)sector_size : 512ULL;
+        return mul_u64_sat (raw_value, sec);
+    }
+    }
+}
+
+static guint64
 clamp_nonneg_u64 (JsonObject *obj, const gchar *member)
 {
     gint64 val = json_object_get_int_safe (obj, member, 0);
@@ -1025,10 +1130,12 @@ parse_nvme_health (JsonObject    *root,
         puls_smart_data_set_power_cycle_count (data, health.power_cycles);
 
     if (health.data_units_written > 0)
-        puls_smart_data_set_total_bytes_written (data, health.data_units_written * 512000ULL);
+        puls_smart_data_set_total_bytes_written (data,
+            puls_smart_nvme_data_units_to_bytes (health.data_units_written));
 
     if (health.data_units_read > 0)
-        puls_smart_data_set_total_bytes_read (data, health.data_units_read * 512000ULL);
+        puls_smart_data_set_total_bytes_read (data,
+            puls_smart_nvme_data_units_to_bytes (health.data_units_read));
 
     if (health.critical_warning != 0) {
         puls_smart_data_set_health (data, PULS_HEALTH_BAD);
@@ -1263,7 +1370,7 @@ parse_scsi_data (JsonObject    *root,
             puls_smart_data_set_health_percent (data, (gint)(100 - endurance_used));
     }
 
-    /* Uncorrected error counter log */
+    /* Uncorrected error counter log & lifetime processed GB */
     guint64 uncorrected_errors = 0;
     JsonObject *err_log = json_object_get_object_safe (root, "scsi_error_counter_log");
     if (err_log != NULL) {
@@ -1274,6 +1381,22 @@ parse_scsi_data (JsonObject    *root,
                 gint64 uerr = json_object_get_int_safe (sub, "total_uncorrected_errors", 0);
                 if (uerr > 0)
                     uncorrected_errors += (guint64)uerr;
+
+                if (i == 0 || i == 1) {
+                    const gchar *gb_str = json_object_get_string_safe (sub, "gigabytes_processed");
+                    if (gb_str && *gb_str) {
+                        gchar *endptr = NULL;
+                        errno = 0;
+                        gdouble gb = g_ascii_strtod (gb_str, &endptr);
+                        if (errno == 0 && endptr != gb_str && gb > 0.0) {
+                            guint64 bytes = (guint64)(gb * 1000000000.0);
+                            if (i == 0 && puls_smart_data_get_total_bytes_read (data) == 0)
+                                puls_smart_data_set_total_bytes_read (data, bytes);
+                            else if (i == 1 && puls_smart_data_get_total_bytes_written (data) == 0)
+                                puls_smart_data_set_total_bytes_written (data, bytes);
+                        }
+                    }
+                }
             }
         }
         if (uncorrected_errors > 0 && puls_smart_data_get_error_count_total (data) == 0)
@@ -1703,18 +1826,24 @@ parse_smart_root_object (JsonObject  *root,
     if (device_path && puls_smart_data_get_drive_type (data) == PULS_DRIVE_TYPE_UNKNOWN)
         puls_smart_data_set_drive_type (data, puls_detect_drive_type (device_path));
 
-    if (puls_smart_data_get_total_bytes_written (data) == 0) {
+    {
         GArray *attrs = puls_smart_data_get_ata_attributes (data);
-        if (attrs) {
+        if (attrs != NULL) {
+            gboolean need_tbw = (puls_smart_data_get_total_bytes_written (data) == 0);
+            gboolean need_tbr = (puls_smart_data_get_total_bytes_read (data) == 0);
             for (guint i = 0; i < attrs->len; i++) {
                 PulsSmartAttribute *attr = &g_array_index (attrs, PulsSmartAttribute, i);
-                if (attr->id == 241) {
-                    puls_smart_data_set_total_bytes_written (data,
-                        attr->raw_value * 512ULL);
+                if (attr->id == 241 && need_tbw) {
+                    guint64 tbw = puls_smart_ata_lbas_to_bytes (
+                        attr->raw_value, 512, attr->name, attr->raw_string, PULS_DATA_UNIT_LBA_512);
+                    puls_smart_data_set_total_bytes_written (data, tbw);
+                    need_tbw = FALSE;
                 }
-                if (attr->id == 242) {
-                    puls_smart_data_set_total_bytes_read (data,
-                        attr->raw_value * 512ULL);
+                if (attr->id == 242 && need_tbr) {
+                    guint64 tbr = puls_smart_ata_lbas_to_bytes (
+                        attr->raw_value, 512, attr->name, attr->raw_string, PULS_DATA_UNIT_LBA_512);
+                    puls_smart_data_set_total_bytes_read (data, tbr);
+                    need_tbr = FALSE;
                 }
             }
         }
